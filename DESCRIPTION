@@ -1,0 +1,21 @@
+Package: GlycoIUPAC
+Title: Convert Glycan Composition to IUPAC Condensed Format through glycosmos database search
+Version: 0.0.0.9000
+Authors@R: 
+    person("Álvaro", "Martins", , "alvaromsmartins@gmail.com", role = c("aut", "cre"))
+Description: Converts glycan composition strings into candidate IUPAC condensed 
+    structures by matching database records and scoring MS2 motif rules.
+License: GPL (>= 3)
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 8.0.0
+Imports: 
+    glydb,
+    glymotif,
+    glyrepr,
+    glydraw
+URL: https://github.com/AlvaroMSMartins/GlycoIUPAC
+BugReports: https://github.com/AlvaroMSMartins/GlycoIUPAC/issues
+Suggests: 
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
