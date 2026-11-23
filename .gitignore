@@ -3,3 +3,6 @@
 .RData
 .Ruserdata
 .tests
+.httr-oauth
+.DS_Store
+.quarto
