@@ -80,5 +80,5 @@ composition_to_iupac <- function(
   return(out_df)
 }
 
-run_test <- print("This version is older")
+run_test <- print("This version is newer")
 
