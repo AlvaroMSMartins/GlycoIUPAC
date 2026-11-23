@@ -94,33 +94,6 @@ filter_db_by_composition <- function(db, comp, glycan_type, species) {
 
   neu5Ac_total <- get_comp(comp, "Neu5Ac") + get_comp(comp, "a23neu5Ac") + get_comp(comp, "a26neu5Ac")
 
-  has_comp_indices <- !is.null(db$comp_hex) && !is.null(db$comp_hexNAc) &&
-    !is.null(db$comp_fuc) && !is.null(db$comp_neu5Ac) &&
-    !is.null(db$comp_neu5Gc)
-
-  if (has_comp_indices) {
-    # Step 2a: Vectorized integer index comparison (single subset at the end)
-    keep <- keep &
-      !is.na(db$comp_hex)    & (db$comp_hex    == get_comp(comp, "Hex")) &
-      !is.na(db$comp_hexNAc) & (db$comp_hexNAc == get_comp(comp, "HexNAc")) &
-      !is.na(db$comp_fuc)    & (db$comp_fuc    == get_comp(comp, "Fuc")) &
-      !is.na(db$comp_neu5Ac) & (db$comp_neu5Ac == neu5Ac_total) &
-      !is.na(db$comp_neu5Gc) & (db$comp_neu5Gc == get_comp(comp, "Neu5Gc"))
-
-    # Apply linkage-specific filters only when explicitly requested (> 0)
-    a23_val <- get_comp(comp, "a23neu5Ac")
-    if (!is.null(db$comp_a23neu5Ac) && a23_val > 0) {
-      keep <- keep & !is.na(db$comp_a23neu5Ac) & (db$comp_a23neu5Ac == a23_val)
-    }
-
-    a26_val <- get_comp(comp, "a26neu5Ac")
-    if (!is.null(db$comp_a26neu5Ac) && a26_val > 0) {
-      keep <- keep & !is.na(db$comp_a26neu5Ac) & (db$comp_a26neu5Ac == a26_val)
-    }
-
-    return(db[keep, , drop = FALSE])
-  }
-
   # Step 2b: Progressive fallback using glyrepr::count_mono() on pre-filtered indices only
   idx <- which(keep)
   strs <- db$glycan_structure
