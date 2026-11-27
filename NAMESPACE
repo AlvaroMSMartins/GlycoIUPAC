@@ -3,4 +3,5 @@
 export(annotate_compositions)
 export(composition_to_iupac)
 export(draw_glycan_candidate)
+export(parse_composition)
 export(rank_topologies)
