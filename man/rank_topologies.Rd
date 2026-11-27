@@ -33,9 +33,10 @@ A data.frame with one row per topology, best first.
 Collapses the database records matching a composition into
 linkage-free topologies, weights each topology by its glydb support and
 returns one row per topology with its probability. Use it to see how
-certain a composition-level annotation is: H5N4S2 is almost always one
-biantennary topology, while H6N5S1 is split between triantennary and
-LacNAc-extended biantennary structures.
+certain the database is about a composition: H5N4S2 is almost always one
+biantennary topology, while H6N5S1 is split between triantennary isomers.
+This is the database view; \code{\link[=annotate_compositions]{annotate_compositions()}} and
+\code{\link[=composition_to_iupac]{composition_to_iupac()}} give the evidence-limited annotation by default.
 }
 \details{
 \itemize{

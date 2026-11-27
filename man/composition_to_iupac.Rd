@@ -18,7 +18,9 @@ composition_to_iupac(
   ignore_linkages = FALSE,
   max_candidates = 100L,
   keep_unfiltered = FALSE,
-  rank_by = c("topology", "record")
+  antennae = NULL,
+  rank_by = c("topology", "record"),
+  resolution = c("evidence", "database")
 )
 }
 \arguments{
@@ -48,15 +50,32 @@ composition_to_iupac(
 
 \item{keep_unfiltered}{Logical. If TRUE, retains candidates that fail motif filters but flags them with warnings. Defaults to FALSE.}
 
+\item{antennae}{\code{NULL} or a whole number: how many antennae the glycan has
+(e.g. from MS2). Used by the evidence-limited annotation. When \code{NULL},
+antennae beyond the baseline (2, or one per sialic acid if more) are
+treated as unknown, so extra LacNAc units float.}
+
 \item{rank_by}{Either \code{"topology"} (default) or \code{"record"}. With
 \code{"topology"}, database records are grouped by linkage-free topology (see
 \code{\link[=rank_topologies]{rank_topologies()}}) and rows are ordered by topology probability, so the
 records of the most likely topology come first. Rows that break a
 required/forbidden motif rule still come last, and preferred-motif score
 still ranks before topology. \code{"record"} keeps the per-record ranking.}
+
+\item{resolution}{\code{"evidence"} (default) or \code{"database"}. With
+\code{"evidence"} (N-glycans only), the first row is an evidence-limited
+annotation: residues are placed only where your evidence (\code{core_fucose},
+\code{bisecting_glcnac}, \code{antennae}, \code{Am}/\code{E} sialic acids) or a unique site
+puts them; every other residue is written as a floating \code{{...}} part. The
+core structure is the part shared by the database topologies, or, when no
+record matches, one built from N-glycan biosynthesis rules. The database
+records follow from row 2 (up to \code{max_candidates} of them). \code{"database"}
+returns the database records only.}
 }
 \value{
 A dataframe containing ranked glycan candidates from glycosmos database, IUPAC strings, and motif scores.
+With \code{resolution = "evidence"}, row 1 has \code{structural_isomer = "evidence_annotation"} and \code{db_match_status} \code{"database_consensus"} or
+\code{"biosynthesis_only"}.
 With \code{rank_by = "topology"} it also has \code{topology_rank},
 \code{topology_probability}, \code{topology_status} (\code{"defined"}; \code{"floating"} = a
 partially defined record assigned to its most likely topology; or

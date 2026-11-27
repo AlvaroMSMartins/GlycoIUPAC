@@ -43,7 +43,7 @@ test_that("summarise_topologies() pools records of one topology", {
   # Representative: sialyl linkage masked, non-reduced end preferred
   expect_equal(tt$representative_iupac[1], bi_mask)
   expect_equal(res$summary$ambiguity, "unique")
-  expect_equal(res$summary$annotation_iupac, bi_mask)
+  expect_equal(res$summary$database_annotation_iupac, bi_mask)
   expect_equal(res$rows$topology_status, rep("defined", 4))
 })
 
@@ -54,7 +54,7 @@ test_that("summarise_topologies() flags competing topologies as ambiguous", {
   expect_equal(res$summary$n_effective_topologies, 2^(-(4/9) * log2(4/9) - (5/9) * log2(5/9)))
   cons <- res$summary$consensus_iupac
   expect_false(is.na(cons))
-  expect_equal(res$summary$annotation_iupac, cons)
+  expect_equal(res$summary$database_annotation_iupac, cons)
   expect_true(glyrepr::has_floating_parts(glyrepr::as_glycan_structure(cons)))
 })
 
@@ -102,23 +102,130 @@ test_that("filter_db_by_composition() drops structures with substituents", {
   expect_equal(res$glytoucan_ac, "A")
 })
 
+# ---- Evidence-limited annotation (no database needed) -----------------------
+canon <- function(x) as.character(glyrepr::as_glycan_structure(x))
+bi_core <- "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+
+ev <- function(records, cmp, ...) {
+  evidence_annotation(records, rep(0, length(records)), parse_composition(cmp), ...)
+}
+
+test_that("evidence annotation keeps fully determined structures", {
+  a <- ev(c(bi_a26, bi_a23, bi_ol), "H5N4S2")
+  expect_equal(a$iupac, canon(bi_mask))
+  expect_equal(a$n_floating, 0L)
+  expect_equal(a$antenna_count, 2L)
+})
+
+test_that("evidence annotation floats the extra LacNAc and sialic acid of H6N5S1", {
+  a <- ev(c(tri_13, tri_16), "H6N5S1")
+  expect_equal(a$iupac, canon(paste0("{Neu5Ac(a2-?)}{Gal(b1-4)GlcNAc(b1-?)}", bi_core)))
+  expect_true(is.na(a$antenna_count))
+  expect_equal(a$source, "database")
+})
+
+test_that("evidence annotation floats sialic acid and fucose unless evidence places them", {
+  rec <- "Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc(b1-"
+  a <- ev(rec, "H5N4S1F1")
+  expect_equal(a$iupac, canon(paste0("{Neu5Ac(a2-?)}{Fuc(a1-?)}", bi_core)))
+
+  b <- ev(rec, "H5N4S1F1", core_fucose = TRUE)
+  expect_equal(b$iupac, canon(paste0("{Neu5Ac(a2-?)}",
+    "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc(b1-")))
+  expect_true(b$placed[["core_fucose"]])
+})
+
+test_that("known sialic acid linkages are kept on floating sialic acids", {
+  expect_equal(ev(bi_a26, "H5N4E1")$iupac, canon(paste0("{Neu5Ac(a2-6)}", bi_core)))
+  expect_equal(ev(bi_a26, "H5N4Am1")$iupac, canon(paste0("{Neu5Ac(a2-3)}", bi_core)))
+  # Two sites, two different linkages: which goes where is unknown
+  expect_equal(ev(bi_a26, "H5N4Am1E1")$iupac,
+               canon(paste0("{Neu5Ac(a2-3)}{Neu5Ac(a2-6)}", bi_core)))
+  # Two sites, two a2-6: placed
+  expect_false(grepl("{", ev(bi_a26, "H5N4E2")$iupac, fixed = TRUE))
+})
+
+test_that("bisecting GlcNAc floats unless bisecting_glcnac = TRUE", {
+  bis <- "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)][GlcNAc(b1-4)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  expect_equal(ev(bis, "H5N5")$iupac, canon(paste0("{GlcNAc(b1-?)}", bi_core)))
+  a <- ev(bis, "H5N5", bisecting_glcnac = TRUE)
+  expect_equal(a$iupac, canon(bis))
+  expect_true(a$placed[["bisect"]])
+})
+
+test_that("without records the core structure comes from biosynthesis rules", {
+  a <- ev(character(), "H5N4S1F1")
+  expect_equal(a$source, "biosynthesis")
+  expect_equal(a$iupac, canon(paste0("{Neu5Ac(a2-?)}{Fuc(a1-?)}", bi_core)))
+
+  # Three sialic acids imply at least three antennae; their arm is unknown
+  b <- ev(character(), "H6N5S3")
+  expect_true(.matches_composition(b$iupac, parse_composition("H6N5S3")))
+  expect_true(grepl("{Neu5Ac(a2-?)Gal(b1-4)GlcNAc(b1-?)}", b$iupac, fixed = TRUE))
+
+  c4 <- ev(character(), "H7N6S4", antennae = 4)
+  expect_false(grepl("{", c4$iupac, fixed = TRUE))
+  expect_equal(c4$antenna_count, 4L)
+
+  expect_true(is.na(ev(character(), "H2N1")$iupac))
+})
+
+test_that("contradictory evidence gives no annotation", {
+  # 3 antennae + bisect needs 4 extra GlcNAc; H5N5 has 3
+  expect_true(is.na(ev(character(), "H5N5", antennae = 3, bisecting_glcnac = TRUE)$iupac))
+  expect_true(is.na(ev(character(), "H5N4", core_fucose = TRUE)$iupac))
+  expect_true(is.na(ev(character(), "H5N4", antennae = 3)$iupac))
+})
+
+test_that(".is_plausible_n_glycan() rejects odd placements", {
+  ok  <- glyrepr::as_glycan_structure(bi_a26)
+  two <- glyrepr::as_glycan_structure("Neu5Ac(a2-3)[Neu5Ac(a2-6)]Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+  on_sia <- glyrepr::as_glycan_structure("Gal(b1-4)GlcNAc(b1-?)Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+  check <- function(s) .is_plausible_n_glycan(.tree_info(.graphs_of(s)[[1]]))
+  expect_true(check(ok))
+  expect_false(check(two))
+  expect_false(check(on_sia))
+})
+
 # ---- Against the real database ---------------------------------------------
-test_that("annotate_compositions() separates easy and ambiguous compositions", {
+test_that("annotate_compositions() gives evidence-limited annotations", {
   skip_on_cran()
   skip_if_not_installed("glydb")
   skip_if_not_installed("glymotif")
 
-  a <- annotate_compositions(c("H5N4S2", "H6N5S1"))
-  expect_equal(a$composition, c("H5N4S2", "H6N5S1"))
+  a <- annotate_compositions(c("H5N4S2", "H6N5S1", "H5N4S1F1"))
+  expect_equal(a$composition, c("H5N4S2", "H6N5S1", "H5N4S1F1"))
+  expect_equal(a$annotation_iupac,
+               canon(c(bi_mask,
+                       paste0("{Neu5Ac(a2-?)}{Gal(b1-4)GlcNAc(b1-?)}", bi_core),
+                       paste0("{Neu5Ac(a2-?)}{Fuc(a1-?)}", bi_core))))
+  expect_equal(a$annotation_source, rep("database", 3))
   expect_equal(a$ambiguity[1], "unique")
-  expect_equal(a$annotation_iupac[1], bi_mask)
   expect_true(a$top_probability[2] < a$top_probability[1])
-  expect_true(a$n_effective_topologies[2] > a$n_effective_topologies[1])
+
+  d <- annotate_compositions("H5N4S2", resolution = "database")
+  expect_equal(d$annotation_iupac, bi_mask)
+})
+
+test_that("composition_to_iupac() puts the evidence annotation first", {
+  skip_on_cran()
+  skip_if_not_installed("glydb")
+  skip_if_not_installed("glymotif")
 
   res <- composition_to_iupac("H6N5S1", max_candidates = 10)
-  expect_lte(nrow(res), 10)
+  expect_equal(nrow(res), 11)
+  expect_equal(res$structural_isomer[1], "evidence_annotation")
+  expect_equal(res$candidate_rank, 1:11)
+  expect_true(grepl("{Gal(b1-4)GlcNAc(b1-?)}", res$iupac_condensed[1], fixed = TRUE))
   expect_false(is.unsorted(res$topology_rank, na.rm = TRUE))
-  expect_true(all(c("topology_rank", "topology_probability", "topology_iupac",
-                    "ambiguity") %in% names(res)))
   expect_s3_class(attr(res, "topologies"), "data.frame")
+
+  db_only <- composition_to_iupac("H6N5S1", max_candidates = 10, resolution = "database")
+  expect_equal(nrow(db_only), 10)
+  expect_false("evidence_annotation" %in% db_only$structural_isomer)
+
+  # Composition with no database record still gets an annotation
+  none <- composition_to_iupac("H7N6S4F1", db = glydb::glydb_data[0, ])
+  expect_equal(nrow(none), 1)
+  expect_equal(none$db_match_status, "biosynthesis_only")
 })

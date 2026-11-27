@@ -22,8 +22,24 @@
 #'   records of the most likely topology come first. Rows that break a
 #'   required/forbidden motif rule still come last, and preferred-motif score
 #'   still ranks before topology. `"record"` keeps the per-record ranking.
+#' @param antennae `NULL` or a whole number: how many antennae the glycan has
+#'   (e.g. from MS2). Used by the evidence-limited annotation. When `NULL`,
+#'   antennae beyond the baseline (2, or one per sialic acid if more) are
+#'   treated as unknown, so extra LacNAc units float.
+#' @param resolution `"evidence"` (default) or `"database"`. With
+#'   `"evidence"` (N-glycans only), the first row is an evidence-limited
+#'   annotation: residues are placed only where your evidence (`core_fucose`,
+#'   `bisecting_glcnac`, `antennae`, `Am`/`E` sialic acids) or a unique site
+#'   puts them; every other residue is written as a floating `{...}` part. The
+#'   core structure is the part shared by the database topologies, or, when no
+#'   record matches, one built from N-glycan biosynthesis rules. The database
+#'   records follow from row 2 (up to `max_candidates` of them). `"database"`
+#'   returns the database records only.
 #'
 #' @return A dataframe containing ranked glycan candidates from glycosmos database, IUPAC strings, and motif scores.
+#'   With `resolution = "evidence"`, row 1 has `structural_isomer =
+#'   "evidence_annotation"` and `db_match_status` `"database_consensus"` or
+#'   `"biosynthesis_only"`.
 #'   With `rank_by = "topology"` it also has `topology_rank`,
 #'   `topology_probability`, `topology_status` (`"defined"`; `"floating"` = a
 #'   partially defined record assigned to its most likely topology; or
@@ -65,14 +81,25 @@ composition_to_iupac <- function(
     max_candidates  = 100L,
     keep_unfiltered = FALSE,
 
+    # Structural evidence beyond the composition
+    antennae = NULL,
+
     # Ranking behaviour
-    rank_by = c("topology", "record")
+    rank_by    = c("topology", "record"),
+    resolution = c("evidence", "database")
 ) {
-  rank_by <- match.arg(rank_by)
+  rank_by    <- match.arg(rank_by)
+  resolution <- match.arg(resolution)
+  if (!is.null(antennae)) {
+    if (!is.numeric(antennae) || length(antennae) != 1L || is.na(antennae) ||
+        antennae < 0 || antennae != round(antennae)) {
+      stop("`antennae` must be NULL or a single whole number.", call. = FALSE)
+    }
+    antennae <- as.integer(antennae)
+  }
 
   # 1. Parse composition from glycan ID
   comp <- parse_composition(composition)
-
 
   # 2. Parse rules and motifs
   motif_rules <- parse_motif_rules(
@@ -80,22 +107,64 @@ composition_to_iupac <- function(
     required_motifs, preferred_motifs, forbidden_motifs
   )
 
+  # Evidence-limited annotation row (needs every candidate record).
+  with_evidence <- function(out_df, records, conf, ambiguity) {
+    if (resolution != "evidence" || glycan_type != "N") return(out_df)
+    ev <- evidence_annotation(records, conf, comp,
+                              core_fucose = core_fucose,
+                              bisecting_glcnac = bisecting_glcnac,
+                              antennae = antennae)
+    if (is.na(ev$iupac)) return(out_df)
+    row <- .evidence_row(ev, composition, glycan_type, species, comp,
+                         core_fucose, bisecting_glcnac, antennae, ambiguity)
+    if (is.null(out_df) || nrow(out_df) == 0L || all(is.na(out_df$iupac_condensed))) {
+      return(row)
+    }
+    for (nm in setdiff(names(row), names(out_df))) out_df[[nm]] <- NA
+    out <- rbind(row, out_df[, names(row), drop = FALSE])
+    out$candidate_rank <- seq_len(nrow(out))
+    rownames(out) <- NULL
+    attr(out, "topologies") <- attr(out_df, "topologies")
+    out
+  }
+  no_records <- function() {
+    with_evidence(empty_glycan_result(composition, glycan_type),
+                  character(), numeric(), "unresolved")
+  }
+
   # 3. Filter Database by Composition & Species
   db_match <- filter_db_by_composition(db, comp, glycan_type, species)
-  if (nrow(db_match) == 0) return(empty_glycan_result(composition, glycan_type))
+  if (nrow(db_match) == 0) return(no_records())
 
   # 4. Score, Filter, and Rank Candidates
-  # Topology ranking needs every candidate, so it truncates afterwards.
+  # Topology ranking and the evidence annotation need every candidate, so
+  # truncation happens afterwards.
+  need_all <- rank_by == "topology" || resolution == "evidence"
   scored_cands <- score_and_filter_candidates(
     db_match, motif_rules, ignore_linkages,
-    if (rank_by == "topology") Inf else max_candidates,
+    if (need_all) Inf else max_candidates,
     keep_unfiltered
   )
-  if (nrow(scored_cands) == 0) return(empty_glycan_result(composition, glycan_type))
+  if (nrow(scored_cands) == 0) return(no_records())
 
   # 5. Build Final Output
   out_df <- format_glycan_output(scored_cands, composition, glycan_type, keep_unfiltered)
-  if (rank_by == "record") return(out_df)
+  viol <- (scored_cands$miss_req %in% TRUE) | (scored_cands$has_forb %in% TRUE)
+  records <- out_df$iupac_condensed[!viol]
+  conf    <- out_df$glydb_confidence[!viol]
+
+  truncate <- function(df) {
+    if (!is.null(max_candidates) && nrow(df) > max_candidates) {
+      df <- df[seq_len(max_candidates), , drop = FALSE]
+    }
+    df$candidate_rank <- seq_len(nrow(df))
+    rownames(df) <- NULL
+    df
+  }
+
+  if (rank_by == "record") {
+    return(with_evidence(truncate(out_df), records, conf, NA_character_))
+  }
 
   # 6. Topology-level ranking
   topo <- summarise_topologies(
@@ -112,17 +181,12 @@ composition_to_iupac <- function(
   out_df$topology_iupac       <- tt$representative_iupac[idx]
   out_df$ambiguity            <- topo$summary$ambiguity
 
-  viol <- (scored_cands$miss_req %in% TRUE) | (scored_cands$has_forb %in% TRUE)
-  ord  <- order(viol, -out_df$motif_score,
-                ifelse(is.na(out_df$topology_rank), Inf, out_df$topology_rank),
-                seq_len(nrow(out_df)))
-  out_df <- out_df[ord, , drop = FALSE]
-  if (!is.null(max_candidates) && nrow(out_df) > max_candidates) out_df <- out_df[seq_len(max_candidates), , drop = FALSE]
-  out_df$candidate_rank <- seq_len(nrow(out_df))
-  rownames(out_df) <- NULL
+  ord <- order(viol, -out_df$motif_score,
+               ifelse(is.na(out_df$topology_rank), Inf, out_df$topology_rank),
+               seq_len(nrow(out_df)))
+  out_df <- truncate(out_df[ord, , drop = FALSE])
 
   attr(out_df, "topologies") <- cbind(tt, topo$summary[rep(1L, nrow(tt)), , drop = FALSE],
                                       row.names = NULL)
-  out_df
+  with_evidence(out_df, records, conf, topo$summary$ambiguity)
 }
-

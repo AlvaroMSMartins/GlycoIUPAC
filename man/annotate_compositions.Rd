@@ -7,6 +7,7 @@
 annotate_compositions(
   compositions,
   ...,
+  resolution = c("evidence", "database"),
   no_evidence_weight = 0.25,
   unique_at = 0.9,
   dominant_at = 0.6,
@@ -18,6 +19,8 @@ annotate_compositions(
 
 \item{...}{Passed to \code{\link[=composition_to_iupac]{composition_to_iupac()}} (database, glycan type,
 species, motif filters).}
+
+\item{resolution}{\code{"evidence"} (default) or \code{"database"}.}
 
 \item{no_evidence_weight}{Weight of a record with no database evidence.}
 
@@ -31,10 +34,20 @@ A data.frame with one row per composition.
 }
 \description{
 For each composition, returns one IUPAC annotation plus how
-certain it is. Unique or dominant compositions get the best-supported
-topology; ambiguous ones get a consensus structure in which the residues
-whose position is uncertain are written as floating \code{{...}} parts.
-See \code{\link[=rank_topologies]{rank_topologies()}} for how probabilities are computed.
+certain the database is about it.
+
+With \code{resolution = "evidence"} (default) \code{annotation_iupac} places a
+residue only where your evidence (\code{core_fucose}, \code{bisecting_glcnac},
+\code{antennae}, \code{Am}/\code{E} sialic acids, passed through \code{...}) or a unique site
+puts it; every other residue is a floating \code{{...}} part. For example
+H5N4S1F1 gives \verb{\{Fuc(a1-?)\}\{Neu5Ac(a2-?)\}} on a biantennary core
+structure, and H6N5S1 gives \verb{\{Gal(b1-4)GlcNAc(b1-?)\}\{Neu5Ac(a2-?)\}} on a
+biantennary core structure. Without database records the core structure
+comes from N-glycan biosynthesis rules (\code{annotation_source}).
+
+With \code{resolution = "database"}, \code{annotation_iupac} is the best-supported
+database topology (or the database consensus when that is ambiguous); see
+\code{\link[=rank_topologies]{rank_topologies()}} for how probabilities are computed.
 }
 \examples{
 \dontrun{

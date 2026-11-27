@@ -43,21 +43,8 @@ if (nrow(scored_cands) == 0) return(.empty_glycan_result(composition, glycan_typ
 out_df <- format_glycan_output(scored_cands, composition, glycan_type, keep_unfiltered)
 
 
-for (i in seq_along(1:nrow(out_df))) {
 
-  p <- draw_glycan_candidate(out_df,
-                             candidate_rank = i,
-                             linkage = TRUE)
-  print(p)
-
-
-}
-
-p <- draw_glycan_candidate(out_df,
-                           candidate_rank = 5,
-                           linkage = TRUE)
-
-glycan <- "H6N5S2"
-t <- composition_to_iupac(glycan)
+glycan <- "H6N5S1"
+t <- composition_to_iupac(glycan, rank_by = "topology")
 
 draw_glycan_candidate(t)
