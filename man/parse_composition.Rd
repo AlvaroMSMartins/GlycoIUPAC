@@ -7,16 +7,18 @@
 parse_composition(x)
 }
 \arguments{
-\item{x}{A character string containing a glycan composition. For example "H5N4S2"}
+\item{x}{A character string containing a glycan composition. For example "H5N4S2F1"}
 }
 \value{
 A named integer vector with the following elements:
-\code{Hex}, \code{HexNAc}, \code{Neu5Ac}, \code{Neu5Gc}, and \code{Fuc}.
+\code{Hex}, \code{HexNAc}, \code{Neu5Ac}, \code{a23neu5Ac}, \code{a26neu5Ac}, \code{Neu5Gc}, and \code{Fuc}.
+Note that both "S" (sialic acid) and its abbreviations "Am" and "E" are mapped
+to the output classes: Am -> a23neu5Ac, E -> a26neu5Ac.
 }
 \description{
 Converts a glycan composition string into a named integer vector containing
-counts for the canonical residue classes: \code{Hex}, \code{HexNAc}, \code{Neu5Ac},
-\code{Neu5Gc}, and \code{Fuc}.
+counts for the residue classes: \code{Hex}, \code{HexNAc}, \code{Neu5Ac}, \code{a23neu5Ac},
+\code{a26neu5Ac}, \code{Neu5Gc}, and \code{Fuc}.
 }
 \details{
 The function accepts both abbreviated and full residue symbols. Non-alphanumeric
@@ -27,13 +29,13 @@ Supported residue nomenclature is:
 \itemize{
 \item \code{H} or \code{Hex} for hexose
 \item \code{N} or \code{HexNAc} for N-acetylhexosamine
-\item \code{S}, \code{Am}, \code{E}, or \code{Neu5Ac} for N-acetylneuraminic acid
+\item \code{S}, \code{Am}, or \code{E} (abbreviated Neu5Ac)
 \item \code{G} or \code{Neu5Gc} for N-glycolylneuraminic acid
 \item \code{F} or \code{Fuc} for fucose
 }
 
-Missing counts are interpreted as \code{1}. For example, \code{"H5N4F"} is parsed as
-\code{Hex = 5}, \code{HexNAc = 4}, and \code{Fuc = 1}.
+Missing counts are interpreted as \code{1}. For example, \code{"H5N4S2F1"} is parsed as
+\code{Hex = 5}, \code{Neu5Ac = 2}, and \code{Fuc = 1}.
 
 The input string is first cleaned by removing all characters except letters
 and numbers. The cleaned string is then tokenized into residue symbols and
@@ -46,12 +48,9 @@ unsupported symbols remain after tokenization.
 }
 \examples{
 parse_composition("H5N4S2F1")
-# Hex HexNAc Neu5Ac Neu5Gc Fuc
-#   5     4      2      0   1
+# Hex HexNAc Neu5Ac a23neu5Ac a26neu5Ac Neu5Gc Fuc
+#   5     4      0       0       0      0    1
 
-parse_composition("Hex5HexNAc4Neu5Ac2Fuc1")
-
-parse_composition("H5N4F")
-# Fuc is interpreted as 1
-
+parse_composition("H5N4E")
+# E maps to a26neu5Ac
 }

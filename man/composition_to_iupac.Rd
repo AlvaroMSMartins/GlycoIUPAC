@@ -17,7 +17,8 @@ composition_to_iupac(
   lacdinac = NA,
   ignore_linkages = FALSE,
   max_candidates = 100L,
-  keep_unfiltered = FALSE
+  keep_unfiltered = FALSE,
+  rank_by = c("topology", "record")
 )
 }
 \arguments{
@@ -46,9 +47,22 @@ composition_to_iupac(
 \item{max_candidates}{Integer. Maximum number of candidates to return. Defaults to 100L.}
 
 \item{keep_unfiltered}{Logical. If TRUE, retains candidates that fail motif filters but flags them with warnings. Defaults to FALSE.}
+
+\item{rank_by}{Either \code{"topology"} (default) or \code{"record"}. With
+\code{"topology"}, database records are grouped by linkage-free topology (see
+\code{\link[=rank_topologies]{rank_topologies()}}) and rows are ordered by topology probability, so the
+records of the most likely topology come first. Rows that break a
+required/forbidden motif rule still come last, and preferred-motif score
+still ranks before topology. \code{"record"} keeps the per-record ranking.}
 }
 \value{
 A dataframe containing ranked glycan candidates from glycosmos database, IUPAC strings, and motif scores.
+With \code{rank_by = "topology"} it also has \code{topology_rank},
+\code{topology_probability}, \code{topology_status} (\code{"defined"}; \code{"floating"} = a
+partially defined record assigned to its most likely topology; or
+\code{"unresolved"}), \code{topology_iupac} (the topology's representative
+structure) and the composition-level \code{ambiguity} label. The full topology
+table is attached as \code{attr(x, "topologies")}.
 }
 \description{
 Takes a glycan composition string and filters a database to find

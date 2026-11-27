@@ -1,0 +1,551 @@
+# R/rank_topologies.R
+#
+# Topology-level ranking.
+#
+# A glycan database holds many records for the same glycan, written at
+# different levels of detail (a2-6 / a2-? / ?2-?, reduced "-ol" ends, ...).
+# For MS-based annotation the question is not "which record?" but "which
+# topology?", so this module:
+#   1. collapses records that share a linkage-free topology,
+#   2. weights each topology by its database support (glydb `confidence`
+#      is log(evidence count); -1 = no evidence),
+#   3. spreads the support of partially defined ("floating", `{...}`) records
+#      over the defined topologies they are compatible with,
+#   4. turns support into probabilities and a per-composition ambiguity score,
+#   5. picks one representative IUPAC string per topology, and builds a
+#      consensus string (shared part + floating `{...}` residues) when several
+#      topologies compete.
+
+# ==============================================================================
+# Small helpers
+# ==============================================================================
+
+# glydb `confidence` is log(number of supporting records); -1 means none.
+#' @noRd
+.evidence_weight <- function(conf, no_evidence_weight = 0.25) {
+  conf <- suppressWarnings(as.numeric(conf))
+  w <- exp(conf)
+  w[is.na(conf) | conf < 0] <- no_evidence_weight
+  w
+}
+
+# Linkage-free topology, ignoring the reduced ("-ol") end: same glycan.
+#' @noRd
+.topology_key <- function(x) {
+  k <- as.character(glyrepr::remove_linkages(x))
+  gsub("-ol(", "(", k, fixed = TRUE)
+}
+
+# Blank out linkages a composition-level measurement cannot resolve.
+# Sialic acid linkages are kept only when the composition specified them
+# (Am = a2-3, E = a2-6).
+#' @noRd
+.mask_unresolvable <- function(x, keep_sialyl_linkage = FALSE) {
+  if (!isTRUE(keep_sialyl_linkage)) {
+    x <- gsub("(Neu5Ac|Neu5Gc)\\([ab?]2-[0-9?/]+\\)", "\\1(a2-?)", x)
+  }
+  x
+}
+
+# Parse and re-print, so equivalent strings become identical. Strings that
+# can't be parsed are returned unchanged.
+#' @noRd
+.canonical_iupac <- function(x) {
+  out <- tryCatch(as.character(glyrepr::as_glycan_structure(x)),
+                  error = function(e) NULL)
+  if (is.null(out) || length(out) != length(x)) x else out
+}
+
+# For each floating structure, the defined topologies (from `known_keys`) it
+# could be. Enumerating localizations is unconstrained (it also proposes
+# biologically odd placements), so only topologies that are themselves in the
+# database result count.
+#' @noRd
+.localize_floating <- function(x, known_keys, max_variants = 256L) {
+  lapply(seq_along(x), function(i) {
+    if (length(known_keys) == 0L) return(character())
+    e <- tryCatch(
+      glyrepr::enumerate_floating_localizations(x[i], max_variants = max_variants),
+      error = function(e) NULL
+    )
+    if (is.null(e) || nrow(e) == 0L) return(character())
+    intersect(unique(.topology_key(e$structure)), known_keys)
+  })
+}
+
+# ==============================================================================
+# Consensus structure: maximum common rooted subtree
+# ==============================================================================
+
+#' @noRd
+.tree_info <- function(g) {
+  n  <- igraph::vcount(g)
+  el <- igraph::as_edgelist(g, names = FALSE)   # parent -> child
+  link <- rep(NA_character_, n)
+  parent <- rep(0L, n)
+  if (nrow(el) > 0L) {
+    link[el[, 2]]   <- igraph::edge_attr(g, "linkage")
+    parent[el[, 2]] <- el[, 1]
+  }
+  children <- unname(split(el[, 2], factor(el[, 1], levels = seq_len(n))))
+  sub <- igraph::vertex_attr(g, "sub")
+  if (is.null(sub)) sub <- rep("", n)
+  list(
+    g        = g,
+    mono     = paste0(igraph::vertex_attr(g, "mono"), sub),
+    link     = link,
+    parent   = parent,
+    children = children,
+    root     = which(parent == 0L)[1L]
+  )
+}
+
+# Two linkages are compatible when each part (anomer, position) is unknown on
+# either side or the alternatives overlap ("3/6" vs "6").
+#' @noRd
+.linkage_compatible <- function(a, b) {
+  if (is.na(a) || is.na(b)) return(TRUE)
+  pa <- strsplit(a, "-", fixed = TRUE)[[1L]]
+  pb <- strsplit(b, "-", fixed = TRUE)[[1L]]
+  if (length(pa) != 2L || length(pb) != 2L) return(identical(a, b))
+  part_ok <- function(x, y) {
+    grepl("?", x, fixed = TRUE) || grepl("?", y, fixed = TRUE) ||
+      length(intersect(strsplit(x, "/", fixed = TRUE)[[1L]],
+                       strsplit(y, "/", fixed = TRUE)[[1L]])) > 0L
+  }
+  part_ok(pa[1L], pb[1L]) && part_ok(pa[2L], pb[2L])
+}
+
+# Best one-to-one matching of child subtrees (children per residue are few, so
+# exhaustive search is fine).
+#' @noRd
+.best_child_matching <- function(ca, cb, rec) {
+  if (length(ca) == 0L || length(cb) == 0L) return(list(size = 0, nodes = integer()))
+  res <- matrix(list(), length(ca), length(cb))
+  for (i in seq_along(ca)) for (j in seq_along(cb)) res[[i, j]] <- rec(ca[i], cb[j])
+  sizes <- matrix(vapply(res, function(r) r$size, numeric(1L)), nrow = length(ca))
+
+  best_s <- 0
+  best_pick <- rep(NA_integer_, length(ca))
+  go <- function(i, used, s, pick) {
+    if (i > length(ca)) {
+      if (s > best_s) { best_s <<- s; best_pick <<- pick }
+      return(invisible(NULL))
+    }
+    go(i + 1L, used, s, pick)
+    for (j in which(!used & sizes[i, ] > 0)) {
+      used2 <- used; used2[j] <- TRUE
+      pick2 <- pick; pick2[i] <- j
+      go(i + 1L, used2, s + sizes[i, j], pick2)
+    }
+  }
+  go(1L, rep(FALSE, length(cb)), 0, best_pick)
+
+  nodes <- unlist(lapply(seq_along(ca), function(i) {
+    if (is.na(best_pick[i])) integer() else res[[i, best_pick[i]]]$nodes
+  }), use.names = FALSE)
+  list(size = best_s, nodes = nodes)
+}
+
+# Nodes of tree A (restricted to `allowed`) that belong to the largest
+# subtree, rooted at the reducing end, shared with tree B. Residues must have
+# the same monosaccharide and compatible linkages; identical linkages win ties
+# (so the a1-3 and a1-6 arms are not swapped).
+#' @noRd
+.common_subtree <- function(A, B, allowed = rep(TRUE, length(A$mono))) {
+  memo <- new.env(parent = emptyenv())
+  rec <- function(u, v) {
+    key <- paste(u, v)
+    hit <- memo[[key]]
+    if (!is.null(hit)) return(hit)
+    res <- if (!allowed[u] || A$mono[u] != B$mono[v] ||
+               !.linkage_compatible(A$link[u], B$link[v])) {
+      list(size = 0, nodes = integer())
+    } else {
+      ca <- A$children[[u]]
+      ca <- ca[allowed[ca]]
+      best <- .best_child_matching(ca, B$children[[v]], rec)
+      bonus <- if (identical(A$link[u], B$link[v])) 1e-3 else 0
+      list(size = 1 + bonus + best$size, nodes = c(u, best$nodes))
+    }
+    assign(key, res, envir = memo)
+    res
+  }
+  rec(A$root, B$root)$nodes
+}
+
+# Glycan string for the nodes `nodes` of tree A (a connected piece).
+#' @noRd
+.subtree_iupac <- function(A, nodes, anomer, alditol) {
+  sg <- igraph::induced_subgraph(A$g, nodes)
+  igraph::V(sg)$name <- as.character(seq_len(igraph::vcount(sg)))
+  for (nm in setdiff(igraph::graph_attr_names(sg), c("anomer", "alditol"))) {
+    sg <- igraph::delete_graph_attr(sg, nm)
+  }
+  sg <- igraph::set_graph_attr(sg, "anomer", anomer)
+  sg <- igraph::set_graph_attr(sg, "alditol", alditol)
+  as.character(glyrepr::glycan_structure(sg))
+}
+
+#' Consensus of several defined structures (best first): the part they all
+#' share, with the remaining residues of the first one written as floating
+#' `{...}` parts. Returns NA if it can't be built.
+#' @noRd
+.consensus_iupac <- function(reps) {
+  reps <- unique(reps[!is.na(reps)])
+  if (length(reps) == 0L) return(NA_character_)
+  if (length(reps) == 1L) return(reps)
+
+  tryCatch({
+    graphs <- glyrepr::get_structure_graphs(glyrepr::as_glycan_structure(reps))
+    infos  <- lapply(graphs, .tree_info)
+    A <- infos[[1L]]
+    core <- rep(TRUE, length(A$mono))
+    for (B in infos[-1L]) {
+      core <- seq_along(core) %in% .common_subtree(A, B, core)
+    }
+    if (!core[A$root]) return(NA_character_)
+    if (all(core)) return(reps[1L])
+
+    descendants <- function(r) {
+      out <- r
+      todo <- A$children[[r]]
+      while (length(todo)) {
+        out  <- c(out, todo)
+        todo <- unlist(A$children[todo], use.names = FALSE)
+      }
+      out
+    }
+
+    frag_roots <- which(!core & A$parent > 0L)
+    frag_roots <- frag_roots[core[A$parent[frag_roots]]]
+    frags <- vapply(frag_roots, function(r) {
+      anomer <- sub("-.*$", "", A$link[r])
+      paste0("{", .subtree_iupac(A, descendants(r), anomer, FALSE), "?)}")
+    }, character(1L))
+
+    core_str <- .subtree_iupac(A, which(core),
+                               igraph::graph_attr(A$g, "anomer"),
+                               isTRUE(igraph::graph_attr(A$g, "alditol")))
+    as.character(glyrepr::as_glycan_structure(paste0(paste(sort(frags), collapse = ""),
+                                                     core_str)))
+  }, error = function(e) NA_character_)
+}
+
+# ==============================================================================
+# Main internal helper
+# ==============================================================================
+
+#' Summarise candidate records at topology level
+#'
+#' @param iupac Character vector of candidate IUPAC strings (one per record).
+#' @param conf  glydb confidence per record.
+#' @return list(topologies = one row per topology,
+#'              rows       = per-record topology assignment,
+#'              summary    = one-row data.frame for the composition)
+#' @noRd
+summarise_topologies <- function(iupac,
+                                 conf,
+                                 keep_sialyl_linkage = FALSE,
+                                 no_evidence_weight  = 0.25,
+                                 unique_at           = 0.9,
+                                 dominant_at         = 0.6,
+                                 consensus_min_prob  = 0.05,
+                                 max_variants        = 256L) {
+  n <- length(iupac)
+  w <- .evidence_weight(conf, no_evidence_weight)
+
+  rows <- data.frame(
+    topology_key    = rep(NA_character_, n),
+    topology_status = rep("unresolved", n),
+    stringsAsFactors = FALSE
+  )
+  empty_topo <- data.frame(
+    topology_rank = integer(), topology_key = character(),
+    probability = numeric(), support = numeric(),
+    n_defined_records = integer(), n_floating_records = integer(),
+    representative_iupac = character(), glytoucan_ac = character(),
+    stringsAsFactors = FALSE
+  )
+
+  if (n == 0L) {
+    return(list(topologies = empty_topo, rows = rows,
+                summary = .ambiguity_summary(numeric(), 0, NA_character_,
+                                             NA_character_, unique_at, dominant_at)))
+  }
+
+  s <- glyrepr::as_glycan_structure(iupac)
+  floating <- glyrepr::has_floating_parts(s)
+  def <- which(!floating)
+
+  key <- rep(NA_character_, n)
+  if (length(def)) key[def] <- .topology_key(s[def])
+  rows$topology_key[def]    <- key[def]
+  rows$topology_status[def] <- "defined"
+
+  support <- if (length(def)) tapply(w[def], key[def], sum) else numeric()
+  support <- stats::setNames(as.numeric(support), names(support))
+  defined_support <- support
+  n_float <- stats::setNames(rep(0, length(support)), names(support))
+  unresolved_w <- 0
+
+  # Floating records: share their weight among compatible defined topologies,
+  # in proportion to how well supported those topologies already are.
+  fl <- which(floating)
+  if (length(fl)) {
+    compat <- .localize_floating(s[fl], names(defined_support), max_variants)
+    for (j in seq_along(fl)) {
+      k <- compat[[j]]
+      if (length(k) == 0L) {
+        unresolved_w <- unresolved_w + w[fl[j]]
+        next
+      }
+      share <- defined_support[k] / sum(defined_support[k])
+      support[k] <- support[k] + w[fl[j]] * share
+      n_float[k] <- n_float[k] + 1
+      rows$topology_key[fl[j]]    <- k[which.max(share)]
+      rows$topology_status[fl[j]] <- "floating"
+    }
+  }
+
+  total <- sum(support) + unresolved_w
+  if (length(support) == 0L || total <= 0) {
+    return(list(topologies = empty_topo, rows = rows,
+                summary = .ambiguity_summary(numeric(), 1, NA_character_,
+                                             NA_character_, unique_at, dominant_at)))
+  }
+
+  ord  <- order(-support, names(support))
+  keys <- names(support)[ord]
+
+  # Representative per topology: mask what the measurement can't resolve,
+  # pool records that become identical, and take the best-supported string
+  # (non-reduced end preferred, then fewer unknown linkages).
+  masked <- rep(NA_character_, n)
+  if (length(def)) {
+    masked[def] <- .canonical_iupac(.mask_unresolvable(iupac[def], keep_sialyl_linkage))
+  }
+  rep_iupac <- character(length(keys))
+  rep_ac    <- rep(NA_character_, length(keys))
+  for (i in seq_along(keys)) {
+    m <- def[key[def] == keys[i]]
+    alditol <- grepl("-ol(", masked[m], fixed = TRUE)
+    if (any(!alditol)) m <- m[!alditol]
+    # Records differing only in the reducing-end anomer are the same released
+    # glycan: pool them, then print the most defined version.
+    grp <- sub("\\([ab?][0-9?]-$", "(?-", masked[m])
+    grp_sup <- tapply(w[m], grp, sum)
+    gs <- names(grp_sup)
+    win <- gs[order(-grp_sup, .count_unknown_links(gs), gs)[1L]]
+    cs <- unique(masked[m][grp == win])
+    cs_sup <- vapply(cs, function(x) sum(w[m][masked[m] == x]), numeric(1L))
+    best <- cs[order(.count_unknown_links(cs), -cs_sup, cs)[1L]]
+    rep_iupac[i] <- best
+    members <- m[masked[m] == best]
+    rep_ac[i] <- attr(iupac, "glytoucan_ac")[members[which.max(w[members])]] %||% NA_character_
+  }
+
+  prob <- support[keys] / total
+  n_def <- as.integer(table(factor(key[def], levels = keys)))
+  topologies <- data.frame(
+    topology_rank        = seq_along(keys),
+    topology_key         = keys,
+    probability          = as.numeric(prob),
+    support              = as.numeric(support[keys]),
+    n_defined_records    = n_def,
+    n_floating_records   = as.integer(n_float[keys]),
+    representative_iupac = rep_iupac,
+    glytoucan_ac         = rep_ac,
+    stringsAsFactors     = FALSE,
+    row.names            = NULL
+  )
+
+  # Consensus over every topology that is a realistic option.
+  in_cons <- which(prob >= consensus_min_prob)
+  if (length(in_cons) == 0L) in_cons <- 1L
+  consensus <- .consensus_iupac(rep_iupac[in_cons])
+
+  list(
+    topologies = topologies,
+    rows       = rows,
+    summary    = .ambiguity_summary(as.numeric(prob), unresolved_w / total,
+                                    rep_iupac[1L], consensus,
+                                    unique_at, dominant_at)
+  )
+}
+
+`%||%` <- function(a, b) if (is.null(a) || length(a) == 0L) b else a
+
+# One-row composition summary. Entropy is over the topologies plus the
+# share of records that could not be placed on any of them.
+#' @noRd
+.ambiguity_summary <- function(prob, unresolved_prob, best_iupac, consensus,
+                               unique_at, dominant_at) {
+  p <- c(prob, unresolved_prob)
+  p <- p[p > 0]
+  h <- if (length(p)) -sum(p * log2(p)) else NA_real_
+  top <- if (length(prob)) max(prob) else NA_real_
+
+  ambiguity <- if (length(prob) == 0L) {
+    "unresolved"
+  } else if (top >= unique_at) {
+    "unique"
+  } else if (top >= dominant_at) {
+    "dominant"
+  } else {
+    "ambiguous"
+  }
+
+  annotation <- if (ambiguity %in% c("unique", "dominant")) {
+    best_iupac
+  } else if (ambiguity == "ambiguous" && !is.na(consensus)) {
+    consensus
+  } else {
+    best_iupac
+  }
+
+  data.frame(
+    ambiguity              = ambiguity,
+    top_probability        = top,
+    n_topologies           = length(prob),
+    n_effective_topologies = if (is.na(h)) NA_real_ else 2^h,
+    entropy_bits           = h,
+    unresolved_probability = unresolved_prob,
+    best_topology_iupac    = best_iupac,
+    consensus_iupac        = consensus,
+    annotation_iupac       = annotation,
+    stringsAsFactors       = FALSE
+  )
+}
+
+# ==============================================================================
+# Exported functions
+# ==============================================================================
+
+#' Rank candidate topologies for a glycan composition
+#'
+#' @description Collapses the database records matching a composition into
+#' linkage-free topologies, weights each topology by its glydb support and
+#' returns one row per topology with its probability. Use it to see how
+#' certain a composition-level annotation is: H5N4S2 is almost always one
+#' biantennary topology, while H6N5S1 is split between triantennary and
+#' LacNAc-extended biantennary structures.
+#'
+#' @details
+#' * **Support.** glydb `confidence` is the log of the number of supporting
+#'   records, so each record weighs `exp(confidence)`; records without
+#'   evidence (`confidence = -1`) weigh `no_evidence_weight`.
+#' * **Topology.** Records are grouped after removing linkages and the reduced
+#'   ("-ol") end.
+#' * **Floating records** (structures with `{...}` parts) are spread over the
+#'   defined topologies they are compatible with, in proportion to those
+#'   topologies' support. Records compatible with none count as "unresolved".
+#' * **Representative IUPAC.** Linkages that a composition can't resolve
+#'   (sialic acid linkage, unless given as `Am`/`E`) are set to `?`, records
+#'   that become identical are pooled, and the best-supported string is used.
+#' * **Ambiguity** (repeated on every row): `"unique"` when the top topology has
+#'   probability >= `unique_at`, `"dominant"` when >= `dominant_at`, otherwise
+#'   `"ambiguous"`. `n_effective_topologies` is 2^entropy (1 = a single
+#'   topology). `consensus_iupac` is the part shared by every topology with
+#'   probability >= `consensus_min_prob`, with the remaining residues written as
+#'   floating `{...}` parts (glydraw draws these as "position uncertain").
+#'
+#' @param composition A composition string, e.g. `"H6N5S1"`.
+#' @param ... Passed to [composition_to_iupac()] (database, glycan type,
+#'   species, motif filters).
+#' @param no_evidence_weight Weight of a record with no database evidence.
+#' @param unique_at,dominant_at Probability thresholds for the ambiguity label.
+#' @param consensus_min_prob Topologies at or above this probability are used
+#'   for the consensus structure.
+#'
+#' @return A data.frame with one row per topology, best first.
+#' @export
+#' @examples
+#' \dontrun{
+#' rank_topologies("H6N5S1")
+#' }
+rank_topologies <- function(composition,
+                            ...,
+                            no_evidence_weight = 0.25,
+                            unique_at          = 0.9,
+                            dominant_at        = 0.6,
+                            consensus_min_prob = 0.05) {
+  res <- .topology_result(composition, list(...), no_evidence_weight,
+                          unique_at, dominant_at, consensus_min_prob)
+  topo <- res$topo$topologies
+  if (nrow(topo) == 0L) {
+    return(cbind(data.frame(composition = composition, stringsAsFactors = FALSE),
+                 topo[NA_integer_, , drop = FALSE], res$topo$summary,
+                 row.names = NULL)[0L, , drop = FALSE])
+  }
+  cbind(data.frame(composition = rep(composition, nrow(topo)), stringsAsFactors = FALSE),
+        topo,
+        res$topo$summary[rep(1L, nrow(topo)), , drop = FALSE],
+        row.names = NULL)
+}
+
+#' Annotate glycan compositions with a structure and its uncertainty
+#'
+#' @description For each composition, returns one IUPAC annotation plus how
+#' certain it is. Unique or dominant compositions get the best-supported
+#' topology; ambiguous ones get a consensus structure in which the residues
+#' whose position is uncertain are written as floating `{...}` parts.
+#' See [rank_topologies()] for how probabilities are computed.
+#'
+#' @param compositions Character vector of compositions.
+#' @inheritParams rank_topologies
+#'
+#' @return A data.frame with one row per composition.
+#' @export
+#' @examples
+#' \dontrun{
+#' annotate_compositions(c("H5N4S2", "H6N5S3", "H6N5S1"))
+#' }
+annotate_compositions <- function(compositions,
+                                  ...,
+                                  no_evidence_weight = 0.25,
+                                  unique_at          = 0.9,
+                                  dominant_at        = 0.6,
+                                  consensus_min_prob = 0.05) {
+  args <- list(...)
+  rows <- lapply(compositions, function(cmp) {
+    res <- .topology_result(cmp, args, no_evidence_weight,
+                            unique_at, dominant_at, consensus_min_prob)
+    topo <- res$topo$topologies
+    cbind(
+      data.frame(composition = cmp, n_records = res$n_records,
+                 stringsAsFactors = FALSE),
+      res$topo$summary,
+      data.frame(best_glytoucan_ac = if (nrow(topo)) topo$glytoucan_ac[1L] else NA_character_,
+                 stringsAsFactors = FALSE)
+    )
+  })
+  out <- do.call(rbind, rows)
+  rownames(out) <- NULL
+  out
+}
+
+# Shared by the exported functions: collect every candidate for a
+# composition (no truncation) and summarise them at topology level.
+#' @noRd
+.topology_result <- function(composition, args, no_evidence_weight,
+                             unique_at, dominant_at, consensus_min_prob) {
+  args$max_candidates <- Inf
+  args$rank_by <- "record"
+  cands <- do.call(composition_to_iupac, c(list(composition = composition), args))
+  cands <- cands[!is.na(cands$iupac_condensed), , drop = FALSE]
+
+  comp <- parse_composition(composition)
+  iupac <- cands$iupac_condensed
+  attr(iupac, "glytoucan_ac") <- cands$glytoucan_ac
+
+  topo <- summarise_topologies(
+    iupac, cands$glydb_confidence,
+    keep_sialyl_linkage = (comp[["a23neu5Ac"]] + comp[["a26neu5Ac"]]) > 0,
+    no_evidence_weight  = no_evidence_weight,
+    unique_at           = unique_at,
+    dominant_at         = dominant_at,
+    consensus_min_prob  = consensus_min_prob
+  )
+  list(topo = topo, n_records = nrow(cands))
+}

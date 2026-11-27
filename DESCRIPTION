@@ -8,8 +8,8 @@ Description: Converts glycan composition strings into candidate IUPAC condensed
 License: GPL (>= 3)
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 8.0.0
-Imports: 
+Imports:
+    igraph,
     glydb,
     glymotif,
     glyrepr,
@@ -19,3 +19,4 @@ BugReports: https://github.com/AlvaroMSMartins/GlycoIUPAC/issues
 Suggests: 
     testthat (>= 3.0.0)
 Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1

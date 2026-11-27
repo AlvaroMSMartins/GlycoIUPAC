@@ -8,7 +8,7 @@ draw_glycan_candidate(
   candidate_table,
   candidate_rank = 1L,
   linkage = FALSE,
-  orientation = "H"
+  orientation = "left"
 )
 }
 \arguments{

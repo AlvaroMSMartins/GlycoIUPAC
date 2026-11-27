@@ -23,6 +23,11 @@ empty_glycan_result <- function(composition, glycan_type) {
     glydb_confidence         = NA_real_,
     db_match_status          = "None",
     motif_score              = NA_real_,
+    topology_rank            = NA_integer_,
+    topology_probability     = NA_real_,
+    topology_status          = NA_character_,
+    topology_iupac           = NA_character_,
+    ambiguity                = "unresolved",
     stringsAsFactors         = FALSE
   )
 }
@@ -92,9 +97,17 @@ filter_db_by_composition <- function(db, comp, glycan_type, species) {
     if (is.na(val)) 0 else val
   }
 
-  neu5Ac_total <- get_comp(comp, "Neu5Ac") + get_comp(comp, "a23neu5Ac") + get_comp(comp, "a26neu5Ac")
+  # Count non-overlapping fixed-substring hits per string (NA-safe)
+  count_fixed <- function(x, pattern) {
+    hits <- gregexpr(pattern, x, fixed = TRUE)
+    vapply(hits, function(p) sum(p > 0L), integer(1L))
+  }
 
-  # Step 2b: Progressive fallback using glyrepr::count_mono() on pre-filtered indices only
+  n_a23 <- get_comp(comp, "a23neu5Ac")
+  n_a26 <- get_comp(comp, "a26neu5Ac")
+  neu5Ac_total <- get_comp(comp, "Neu5Ac") + n_a23 + n_a26
+
+  # Step 2a: Monosaccharide counts using glyrepr::count_mono() on pre-filtered indices only
   idx <- which(keep)
   strs <- db$glycan_structure
 
@@ -112,6 +125,34 @@ filter_db_by_composition <- function(db, comp, glycan_type, species) {
     idx <- idx[!is.na(counts) & (counts == mono_targets[[mono]])]
   }
 
+  # Step 2c: compositions carry no substituents (sulfate, phosphate,
+  # O-acetyl, ...), and count_mono() ignores them, so e.g. Gal3S would
+  # otherwise pass as Gal. A structure with a substituent is a different
+  # composition.
+  if (length(idx) > 0L) {
+    s   <- strs[idx]
+    idx <- idx[as.character(glyrepr::remove_substituents(s)) == as.character(s)]
+  }
+
+  # Step 2b: Sialic acid linkages (a2-3 / a2-6), on the survivors only.
+  # The total Neu5Ac count has already been matched exactly above, so requiring
+  # "at least" n_a23 and n_a26 is enough:
+  #   - if every Neu5Ac in `comp` has a linkage, this forces an exact match;
+  #   - plain "Neu5Ac" with no linkage can still be on either linkage (or a2-8).
+  link_targets <- c(a23neu5Ac = n_a23, a26neu5Ac = n_a26)
+  link_targets <- link_targets[link_targets > 0]
+
+  if (length(link_targets) > 0L && length(idx) > 0L) {
+    iupac <- as.character(strs[idx])
+    for (nm in names(link_targets)) {
+      if (length(idx) == 0L) break
+      counts <- count_fixed(iupac, .MOTIF_NAMES[[nm]])
+      ok     <- !is.na(counts) & (counts >= link_targets[[nm]])
+      idx    <- idx[ok]
+      iupac  <- iupac[ok]
+    }
+  }
+
   db[idx, , drop = FALSE]
 }
 
@@ -127,150 +168,42 @@ get_motif_matrix <- function(glycans, motifs, ignore_linkages) {
   mat
 }
 
-#' @noRd
-score_and_filter_candidates <- function(db_match, rules, ignore_links, max_cands, keep_unfiltered) {
-  n_in <- nrow(db_match)
-  if (n_in == 0L) return(db_match)
-
-  strs <- db_match$glycan_structure
-  req  <- rules$required
-  pref <- rules$preferred
-  forb <- rules$forbidden
-
-  if (!isTRUE(keep_unfiltered)) {
-    # 1. Filter by required and forbidden motifs FIRST to prune candidates early
-    hard_motifs <- unique(c(req, forb))
-    hard_mat <- get_motif_matrix(strs, hard_motifs, ignore_links)
-
-    keep <- rep(TRUE, n_in)
-    if (!is.null(req)) {
-      req_sub <- hard_mat[, req, drop = FALSE]
-      keep <- keep & (rowSums(req_sub) == length(req))
-    }
-    if (!is.null(forb)) {
-      forb_sub <- hard_mat[, forb, drop = FALSE]
-      keep <- keep & (rowSums(forb_sub) == 0L)
-    }
-
-    if (!any(keep)) return(db_match[0L, , drop = FALSE])
-
-    strs     <- strs[keep]
-    db_match <- db_match[keep, , drop = FALSE]
-    if (!is.null(hard_mat)) hard_mat <- hard_mat[keep, , drop = FALSE]
-
-    # 2. Evaluate preferred motifs ONLY on surviving candidates (reusing any already-scanned motifs)
-    pref_mat <- NULL
-    if (!is.null(pref)) {
-      missing_pref <- setdiff(pref, colnames(hard_mat))
-      extra_pref   <- get_motif_matrix(strs, missing_pref, ignore_links)
-      combined     <- cbind(hard_mat, extra_pref)
-      pref_mat     <- combined[, pref, drop = FALSE]
-    }
-    req_mat  <- if (!is.null(req)) hard_mat[, req, drop = FALSE] else NULL
-    forb_mat <- NULL
-  } else {
-    # Single combined scan across all unique rule motifs when keeping unfiltered rows
-    all_motifs <- unique(c(req, pref, forb))
-    all_mat    <- get_motif_matrix(strs, all_motifs, ignore_links)
-
-    req_mat  <- if (!is.null(req))  all_mat[, req,  drop = FALSE] else NULL
-    pref_mat <- if (!is.null(pref)) all_mat[, pref, drop = FALSE] else NULL
-    forb_mat <- if (!is.null(forb)) all_mat[, forb, drop = FALSE] else NULL
-  }
-
-  # 3. Rank candidates and truncate to max_cands BEFORE expensive default-motif & count_motif scans
-  motif_score <- if (!is.null(pref_mat)) rowSums(pref_mat) else rep(0, length(strs))
-  db_conf     <- suppressWarnings(as.numeric(db_match$confidence))
-  db_conf[is.na(db_conf)] <- 0
-
-  ranking <- order(-motif_score, -db_conf, as.character(strs))
-  if (length(ranking) > max_cands) {
-    ranking <- ranking[seq_len(max_cands)]
-  }
-
-  top_strs <- strs[ranking]
-  top_db   <- db_match[ranking, , drop = FALSE]
-
-  # 4. Run default motif detection and LacDiNAc counting ONLY on the final <= max_cands structures
-  key_mat <- as.matrix(glymotif::have_motifs(top_strs, rules$defaults, ignore_linkages = ignore_links))
-  if (is.null(colnames(key_mat))) colnames(key_mat) <- names(rules$defaults)
-
-  lacdinac_n <- glymotif::count_motif(top_strs, rules$defaults["lacdinac"], ignore_linkages = ignore_links)
-
-  collapse_hits <- function(mat) {
-    if (is.null(mat)) return(rep("", length(ranking)))
-    sub_mat <- mat[ranking, , drop = FALSE]
-    cnames  <- colnames(sub_mat)
-    vapply(seq_len(nrow(sub_mat)), function(i) {
-      paste(cnames[sub_mat[i, ]], collapse = "; ")
-    }, character(1L))
-  }
-
-  miss_req <- if (isTRUE(keep_unfiltered) && !is.null(req_mat)) {
-    rowSums(req_mat[ranking, , drop = FALSE]) < ncol(req_mat)
-  } else {
-    rep(FALSE, length(ranking))
-  }
-
-  has_forb <- if (isTRUE(keep_unfiltered) && !is.null(forb_mat)) {
-    rowSums(forb_mat[ranking, , drop = FALSE]) > 0L
-  } else {
-    rep(FALSE, length(ranking))
-  }
-
-  data.frame(
-    iupac        = as.character(top_strs),
-    glytoucan_ac = top_db$glytoucan_ac,
-    species      = top_db$species,
-    db_conf      = db_conf[ranking],
-    motif_score  = motif_score[ranking],
-    core_fuc     = key_mat[, "core_fucose"],
-    bisect       = key_mat[, "bisecting_glcnac"],
-    lacdinac     = key_mat[, "lacdinac"],
-    lacdinac_n   = lacdinac_n,
-    req_hits     = collapse_hits(req_mat),
-    pref_hits    = collapse_hits(pref_mat),
-    miss_req     = miss_req,
-    has_forb     = has_forb,
-    stringsAsFactors = FALSE
-  )
-}
 
 #' @noRd
 format_glycan_output <- function(cands, composition, glycan_type, keep_unfiltered) {
   n <- nrow(cands)
 
   confirmed <- rep("database structure from glydb", n)
-  if (any(cands$core_fuc)) {
+  if (any(cands$core_fuc, na.rm = TRUE)) {
     idx <- which(cands$core_fuc)
     confirmed[idx] <- paste0(confirmed[idx], "; core fucose motif detected")
   }
-  if (any(cands$bisect)) {
+  if (any(cands$bisect, na.rm = TRUE)) {
     idx <- which(cands$bisect)
     confirmed[idx] <- paste0(confirmed[idx], "; bisecting GlcNAc motif detected")
   }
-  if (any(cands$lacdinac_n > 0L)) {
+  if (any(cands$lacdinac_n > 0L, na.rm = TRUE)) {
     idx <- which(cands$lacdinac_n > 0L)
     confirmed[idx] <- paste0(confirmed[idx], "; ", cands$lacdinac_n[idx], " LacDiNAc motif(s) detected")
   }
-  if (any(nzchar(cands$req_hits))) {
+  if (any(nzchar(cands$req_hits), na.rm = TRUE)) {
     idx <- which(nzchar(cands$req_hits))
     confirmed[idx] <- paste0(confirmed[idx], "; required motif(s): ", cands$req_hits[idx])
   }
 
   assumed <- rep("", n)
-  if (any(nzchar(cands$pref_hits))) {
+  if (any(nzchar(cands$pref_hits), na.rm = TRUE)) {
     idx <- which(nzchar(cands$pref_hits))
     assumed[idx] <- paste0("preferred motif(s) matched: ", cands$pref_hits[idx])
   }
 
   base_warn <- "Candidate retrieved from glydb; absence of a database hit does not prove absence of a valid biological structure."
   warns <- rep(base_warn, n)
-  if (any(cands$miss_req)) {
+  if (any(cands$miss_req, na.rm = TRUE)) {
     idx <- which(cands$miss_req)
     warns[idx] <- paste("Candidate does not satisfy all required motifs.", warns[idx], sep = "; ")
   }
-  if (any(cands$has_forb)) {
+  if (any(cands$has_forb, na.rm = TRUE)) {
     idx <- which(cands$has_forb)
     warns[idx] <- paste("Candidate contains at least one forbidden motif.", warns[idx], sep = "; ")
   }
