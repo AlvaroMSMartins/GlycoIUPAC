@@ -43,6 +43,7 @@
 #'
 #' parse_composition("H5N4E")
 #' # E maps to a26neu5Ac
+#' @export
 
 parse_composition <- function(x) {
   x_clean <- gsub("_.*|\\W", "", x)
