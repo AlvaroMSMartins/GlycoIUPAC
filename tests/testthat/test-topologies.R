@@ -135,6 +135,60 @@ test_that("evidence annotation floats sialic acid and fucose unless evidence pla
   expect_true(b$placed[["core_fucose"]])
 })
 
+test_that("fucose goes on the core when no antenna could carry it", {
+  man3_f <- "Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc(b1-"
+  # A record without the chitobiose core must not shrink the core structure
+  no_chito <- "Gal(b1-4)GlcNAc(b1-2)Man(a1-6)Man(b1-4)[Fuc(a1-6)]GlcNAc(b1-"
+  a <- ev(c(man3_f, no_chito), "H3N2F1")
+  expect_equal(a$iupac, canon(man3_f))
+  expect_true(a$placed[["core_fucose"]])
+  expect_equal(ev(character(), "H3N2F1")$iupac, canon(man3_f))
+  # Linear (one-armed) Man3 records don't take an arm off the core
+  man3 <- "Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  linear <- "Man(a1-2)Man(a1-3)Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  expect_equal(ev(c(man3, linear, linear), "H3N2")$iupac, canon(man3))
+  # A bare (agalacto) GlcNAc doesn't carry fucose: still core
+  b <- ev(character(), "H3N3F1")
+  expect_true(b$placed[["core_fucose"]])
+  expect_true(grepl("{GlcNAc(b1-?)}", b$iupac, fixed = TRUE))
+  # With a capped antenna GlcNAc the fucose position is unknown again
+  expect_true(grepl("{Fuc(a1-?)}", ev(character(), "H4N3F1")$iupac, fixed = TRUE))
+})
+
+test_that("extra HexNAc may be LacDiNAc GalNAc unless evidence says otherwise", {
+  bi_agal <- "GlcNAc(b1-2)Man(a1-3)[GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  tetra <- "GlcNAc(b1-2)[GlcNAc(b1-4)]Man(a1-3)[GlcNAc(b1-2)[GlcNAc(b1-6)]Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  tri <- "GlcNAc(b1-2)[GlcNAc(b1-4)]Man(a1-3)[GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  recs <- c(tri, tetra, bi_agal)
+  expect_equal(ev(recs, "H3N6")$iupac, canon(paste0("{HexNAc(?1-?)}{HexNAc(?1-?)}", bi_agal)))
+  expect_equal(ev(recs, "H3N6", lacdinac = FALSE)$iupac,
+               canon(paste0("{GlcNAc(b1-?)}{GlcNAc(b1-?)}", bi_agal)))
+  a <- ev(recs, "H3N6", lacdinac = TRUE)
+  expect_equal(a$iupac, canon(paste0("{GalNAc(b1-4)}{HexNAc(?1-?)}", bi_agal)))
+  expect_equal(a$lacdinac_count, NA_integer_)
+  # Antenna count and bisect known: both extra HexNAc are LacDiNAc GalNAc
+  b <- ev(recs, "H3N6", lacdinac = TRUE, antennae = 2, bisecting_glcnac = FALSE)
+  expect_equal(b$iupac, canon("GalNAc(b1-4)GlcNAc(b1-2)Man(a1-3)[GalNAc(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"))
+  expect_equal(b$lacdinac_count, 2L)
+})
+
+test_that("antenna fucoses without Gal force LacDiNAc (H3N6F3)", {
+  ldnf <- paste0("Fuc(a1-3)[GalNAc(b1-4)]GlcNAc(b1-2)Man(a1-3)[Fuc(a1-3)[GalNAc(b1-4)]GlcNAc(b1-2)Man(a1-6)]",
+                 "Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc(b1-")
+  for (recs in list(character(), ldnf)) {
+    a <- ev(recs, "H3N6F3")
+    expect_equal(a$iupac, canon(ldnf))
+    expect_equal(a$lacdinac_count, 2L)
+    expect_true(a$antenna_fucose)
+  }
+  # A sialic acid without Gal needs a GalNAc too
+  expect_equal(ev(character(), "H3N5S1")$lacdinac_count, 1L)
+  # Gal and GalNAc compete for the fucose: it floats
+  expect_true(grepl("{Fuc(a1-?)}", ev(character(), "H4N4F2")$iupac, fixed = TRUE))
+  # Contradiction: no LacDiNAc allowed, but 3 fucoses need it
+  expect_true(is.na(ev(character(), "H3N6F3", lacdinac = FALSE)$iupac))
+})
+
 test_that("known sialic acid linkages are kept on floating sialic acids", {
   expect_equal(ev(bi_a26, "H5N4E1")$iupac, canon(paste0("{Neu5Ac(a2-6)}", bi_core)))
   expect_equal(ev(bi_a26, "H5N4Am1")$iupac, canon(paste0("{Neu5Ac(a2-3)}", bi_core)))

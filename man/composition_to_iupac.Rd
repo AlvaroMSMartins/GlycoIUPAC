@@ -42,7 +42,11 @@ composition_to_iupac(
 
 \item{bisecting_glcnac}{Logical or NA. Filter for bisecting GlcNAc.}
 
-\item{lacdinac}{Logical or NA. Filter for LacDiNAc.}
+\item{lacdinac}{Logical or NA. Filter for LacDiNAc. In the evidence-limited
+annotation, \code{NA} writes an extra HexNAc that could be either GlcNAc or a
+LacDiNAc GalNAc as a floating \verb{\{HexNAc(?1-?)\}}; \code{TRUE} requires at least
+one \code{GalNAc(b1-4)} (floating, or on the antennae when its sites are
+unique); \code{FALSE} makes every extra HexNAc a GlcNAc.}
 
 \item{ignore_linkages}{Logical. If TRUE, motif matching ignores specific linkages. Defaults to FALSE.}
 

@@ -22,7 +22,11 @@
 #   4. Without any database record, the core structure is built from N-glycan
 #      biosynthesis rules instead.
 #   5. Stripped residues are added back: placed where evidence or a unique site
-#      allows, floating otherwise.
+#      allows, floating otherwise. Every assignment of the leftover residues
+#      that fits the composition and the evidence is listed (bisect or not,
+#      GalNAc or GlcNAc, Gal or Man, core or antenna fucose); a residue is
+#      placed only when all of them agree. E.g. H3N6F3 has no Gal, so its two
+#      antenna fucoses force two LacDiNAc (GalNAc-capped GlcNAc) antennae.
 
 .SIALIC <- c("Neu5Ac", "Neu5Gc")
 
@@ -113,13 +117,17 @@
   .graph_iupac(g)
 }
 
-# Remove sialic acids (with anything on them), fucoses and a bare bisecting
-# GlcNAc. Returns the stripped graph, as a released (non-reduced) glycan.
+# Remove sialic acids (with anything on them), fucoses, LacDiNAc GalNAc and a
+# bare bisecting GlcNAc. Returns the stripped graph, as a released (non-reduced) glycan.
 #' @noRd
 .strip_uncertain <- function(g) {
   A <- .tree_info(g)
   drop <- integer()
   for (v in which(A$mono %in% c(.SIALIC, "Fuc"))) drop <- c(drop, .descendants(A, v))
+  # LacDiNAc GalNAc: whether a HexNAc is GalNAc is decided from evidence too
+  for (v in which(A$mono == "GalNAc")) {
+    if (A$parent[v] > 0L && A$mono[A$parent[v]] == "GlcNAc") drop <- c(drop, .descendants(A, v))
+  }
   core <- .core_nodes(A)
   if (!is.na(core$bman)) {
     for (b in A$children[[core$bman]]) {
@@ -160,8 +168,9 @@
 }
 
 # Every plausible, stripped, fully defined form of one record.
+# (Stripping also removes LacDiNAc GalNAc: see .strip_uncertain().)
 #' @noRd
-.stripped_forms <- function(g, max_variants) {
+.stripped_forms <- function(g, max_variants, min_arms = 0L) {
   floating <- length(igraph::graph_attr(g, "floating_parts")) > 0L
   variants <- if (!floating) {
     list(g)
@@ -181,7 +190,14 @@
     }
   }
   forms <- vapply(variants, function(x) {
-    tryCatch(.graph_iupac(.strip_uncertain(x)), error = function(e) NA_character_)
+    tryCatch({
+      s <- .strip_uncertain(x)
+      # Records without the full N-glycan core (GlcNAc-GlcNAc-Man, and both
+      # alpha-Man arms when the composition has the hexoses for them) would
+      # shrink the shared core structure; leave them out.
+      C <- .core_nodes(.tree_info(s))
+      if (is.na(C$bman) || length(C$arms) < min_arms) NA_character_ else .graph_iupac(s)
+    }, error = function(e) NA_character_)
   }, character(1L))
   unique(forms[!is.na(forms)])
 }
@@ -269,57 +285,163 @@
   which(A$mono %in% c("Gal", "GalNAc") & lengths(A$children) == 0L)
 }
 
-#' Put sialic acids, fucoses and extra GlcNAc back on core + frags.
-#' @return list(iupac, placed = named logical) or NULL if the composition
-#'   can't be matched.
+# Acceptor residues of one piece (the core structure or a fragment):
+# antenna GlcNAc without / with a Gal or GalNAc cap (the core GlcNAc residues
+# and a bisecting GlcNAc don't count), and terminal Gal / GalNAc.
 #' @noRd
-.add_back <- function(core, frags, comp, core_fucose, bisecting_glcnac) {
-  placed <- c(core_fucose = FALSE, bisect = FALSE, sialic = FALSE)
-  floats <- character()
-
-  # HexNAc: anything missing is an extra GlcNAc (bisecting or of unknown place)
-  hexnac_left <- comp[["HexNAc"]] - .count_in(c(list(core), frags), c("GlcNAc", "GalNAc", "HexNAc"))
-  hex_left    <- comp[["Hex"]] - .count_in(c(list(core), frags), c("Man", "Gal", "Glc", "Hex"))
-  if (hexnac_left < 0L || hex_left < 0L) return(NULL)
-  if (hexnac_left > 0L && isTRUE(bisecting_glcnac)) {
-    C <- .core_nodes(.tree_info(core))
+.acceptors <- function(g, is_core) {
+  A <- .tree_info(g)
+  skip <- integer()
+  if (is_core) {
+    C <- .core_nodes(A)
+    skip <- c(C$root, C$chito)
     if (!is.na(C$bman)) {
-      core <- .add_residue(core, C$bman, "GlcNAc", "b1-4")
-      hexnac_left <- hexnac_left - 1L
-      placed["bisect"] <- TRUE
+      k <- A$children[[C$bman]]
+      skip <- c(skip, k[A$mono[k] == "GlcNAc"])
     }
   }
+  glc <- setdiff(which(A$mono == "GlcNAc"), skip)
+  capped <- vapply(glc, function(v) any(A$mono[A$children[[v]]] %in% c("Gal", "GalNAc")),
+                   logical(1L))
+  leaf <- lengths(A$children) == 0L
+  list(
+    uncapped  = glc[!capped],
+    capped    = glc[capped],
+    gal_term  = which(A$mono == "Gal" & leaf),
+    galx_term = which(A$mono %in% c("Gal", "GalNAc") & leaf),
+    gal       = sum(A$mono == "Gal"),
+    galnac    = sum(A$mono == "GalNAc")
+  )
+}
+
+# Every way the residues missing from core + fragments can be assigned that
+# fits the composition and the evidence. One row per option:
+#   b  bisecting GlcNAc (0/1)       d  GalNAc capping a GlcNAc (LacDiNAc)
+#   e  other GlcNAc (new antenna or extension on a Gal)
+#   gl hexoses that are Gal capping a GlcNAc (the rest are Man/unknown)
+#   c  core fucose (0/1); the other fucoses sit on antenna GlcNAc (a1-3/4,
+#      only on capped GlcNAc) or terminal Gal (a1-2).
+#' @noRd
+.residue_options <- function(L, H, n_fuc, n_sia, st, has_bman, n_antennae,
+                             core_fucose, bisecting_glcnac, lacdinac, antennae,
+                             n_float_caps = 0L) {
+  tot <- function(f) sum(vapply(st, f, numeric(1L)))
+  U         <- tot(function(s) length(s$uncapped))
+  capped    <- tot(function(s) length(s$capped)) + n_float_caps
+  gal_term  <- tot(function(s) length(s$gal_term))
+  galx_term <- tot(function(s) length(s$galx_term))
+  gal       <- tot(function(s) s$gal)
+  galnac    <- tot(function(s) s$galnac)
+
+  bset <- if (isTRUE(bisecting_glcnac)) 1L else if (isFALSE(bisecting_glcnac) || !has_bman) 0L else 0:1
+  if (isTRUE(bisecting_glcnac) && !has_bman) bset <- integer()
+  cset <- if (isTRUE(core_fucose)) 1L else if (isFALSE(core_fucose) || n_fuc == 0L) 0L else 0:1
+  if (!length(bset)) return(data.frame(b = integer(), d = integer(), e = integer(), gl = integer(), c = integer()))
+
+  o <- expand.grid(b = bset, d = 0:L, gl = 0:H, c = cset)
+  o$e <- L - o$b - o$d
+  # New GlcNAc: an extra antenna (at most 4 in all, none if the antenna count
+  # is given) or an extension on a Gal.
+  ext_cap <- (if (is.null(antennae)) max(0L, 4L - n_antennae) else 0L) + gal + o$gl
+  fa <- n_fuc - o$c
+  keep <- o$e >= 0L &
+    o$e <= ext_cap &
+    o$d + o$gl <= U + o$e &                                   # one cap per GlcNAc
+    o$c <= n_fuc &
+    fa <= (capped + o$d + o$gl) + pmax(0L, gal_term + o$gl - n_sia) &
+    n_sia <= galx_term + o$gl + o$d
+  if (isTRUE(lacdinac))  keep <- keep & (o$d + galnac >= 1L)
+  if (isFALSE(lacdinac)) keep <- keep & o$d == 0L
+  o[keep, c("b", "d", "e", "gl", "c"), drop = FALSE]
+}
+
+# Fucose linkage on an antenna GlcNAc follows its cap: type 2 (b1-4) -> a1-3,
+# type 1 (b1-3) -> a1-4.
+#' @noRd
+.antenna_fuc_linkage <- function(A, v) {
+  k <- A$children[[v]]
+  cap <- k[A$mono[k] %in% c("Gal", "GalNAc")][1L]
+  switch(A$link[cap], `b1-4` = "a1-3", `b1-3` = "a1-4", "a1-?")
+}
+
+#' Put sialic acids, fucoses, bisecting GlcNAc and LacDiNAc GalNAc back on
+#' core + frags. A residue is placed only when every option that fits the
+#' composition and the evidence puts it there; otherwise it floats.
+#' @return list(iupac, placed = named logical, lacdinac_count, antenna_fucose)
+#'   or NULL if the composition can't be matched.
+#' @noRd
+.add_back <- function(core, frags, comp, core_fucose, bisecting_glcnac,
+                      lacdinac = NA, antennae = NULL) {
+  placed <- c(core_fucose = FALSE, bisect = FALSE, sialic = FALSE,
+              lacdinac = FALSE, antenna_fucose = FALSE)
+  floats <- character()
+  all_pieces <- function() c(list(core), frags)
+  root_mono <- function(g) igraph::vertex_attr(g, "mono")[.tree_info(g)$root]
+
+  # A lone GlcNAc fragment is just an extra HexNAc of unknown place (it could
+  # as well be a LacDiNAc GalNAc): leave it to the options below. Not when the
+  # antenna count is given: then it is that known antenna.
+  if (is.null(antennae)) frags <- Filter(function(g) !(igraph::vcount(g) == 1L && root_mono(g) == "GlcNAc"), frags)
+  # Floating Gal/GalNAc-rooted fragments cap some GlcNAc we can't point to.
+  n_float_caps <- sum(vapply(frags, function(g) root_mono(g) %in% c("Gal", "GalNAc"), logical(1L)))
+
+  L <-comp[["HexNAc"]] - .count_in(all_pieces(), c("GlcNAc", "GalNAc", "HexNAc"))
+  H <- comp[["Hex"]]    - .count_in(all_pieces(), c("Man", "Gal", "Glc", "Hex"))
+  if (L < 0L || H < 0L) return(NULL)
+  n_fuc <- comp[["Fuc"]]
+  n_sia <- comp[["Neu5Ac"]] + comp[["a23neu5Ac"]] + comp[["a26neu5Ac"]] + comp[["Neu5Gc"]]
+
+  C <- .core_nodes(.tree_info(core))
+  n_ant <- .antenna_count(.tree_info(core)) +
+    sum(vapply(frags, function(g) root_mono(g) == "GlcNAc", logical(1L)))
+  st <- lapply(seq_along(all_pieces()), function(i) .acceptors(all_pieces()[[i]], i == 1L))
+  opt <- .residue_options(L, H, n_fuc, n_sia, st, !is.na(C$bman), n_ant,
+                          core_fucose, bisecting_glcnac, lacdinac, antennae,
+                          n_float_caps)
   # Evidence the composition can't satisfy: no annotation rather than a
   # silently ignored constraint.
-  if (isTRUE(bisecting_glcnac) && !placed[["bisect"]]) return(NULL)
-  if (isTRUE(core_fucose) && comp[["Fuc"]] == 0L) return(NULL)
-  floats <- c(floats, rep("{GlcNAc(b1-?)}", hexnac_left), rep("{Hex(?1-?)}", hex_left))
+  if (!nrow(opt)) return(NULL)
 
-  # Fucose: core only with evidence, otherwise its position is unknown
-  n_fuc <- comp[["Fuc"]]
-  if (n_fuc > 0L && isTRUE(core_fucose)) {
-    core <- .add_residue(core, .tree_info(core)$root, "Fuc", "a1-6")
-    n_fuc <- n_fuc - 1L
-    placed["core_fucose"] <- TRUE
+  # --- Bisecting GlcNAc ---
+  if (all(opt$b == 1L)) {
+    core <- .add_residue(core, C$bman, "GlcNAc", "b1-4")
+    placed["bisect"] <- TRUE
   }
-  floats <- c(floats, rep("{Fuc(a1-?)}", n_fuc))
 
-  # Sialic acids: placed only if they fill every free Gal/GalNAc and are all
-  # of the same kind; otherwise each one floats with what is known about it.
+  # --- HexNAc identity: GalNAc (LacDiNAc) or GlcNAc ---
+  dmin <- min(opt$d); dmax <- max(opt$d)
+  U <- sum(vapply(st, function(s) length(s$uncapped), numeric(1L)))
+  if (dmin == dmax && dmin > 0L && dmin == U && all(opt$e == 0L) && all(opt$gl == 0L)) {
+    # Every free antenna GlcNAc gets a GalNAc: unique sites
+    pieces <- all_pieces()
+    for (i in seq_along(pieces)) {
+      for (v in st[[i]]$uncapped) pieces[[i]] <- .add_residue(pieces[[i]], v, "GalNAc", "b1-4")
+    }
+    core <- pieces[[1L]]; frags <- pieces[-1L]
+    placed["lacdinac"] <- TRUE
+  } else {
+    floats <- c(floats, rep("{GalNAc(b1-4)}", dmin), rep("{HexNAc(?1-?)}", dmax - dmin))
+  }
+  n_glcnac_float <- L - dmax - placed[["bisect"]]
+  floats <- c(floats, rep("{GlcNAc(b1-?)}", n_glcnac_float), rep("{Hex(?1-?)}", H))
+  # Floating residues that could still become a Gal/GalNAc acceptor
+  open_acceptors <- H > 0L || (!placed[["lacdinac"]] && dmax > 0L)
+
+  # --- Sialic acids: placed only if they fill every free Gal/GalNAc and are
+  # all of the same kind; otherwise each floats with what is known about it.
   sia <- c(rep("Neu5Ac|a2-?", comp[["Neu5Ac"]]),
            rep("Neu5Ac|a2-3", comp[["a23neu5Ac"]]),
            rep("Neu5Ac|a2-6", comp[["a26neu5Ac"]]),
            rep("Neu5Gc|a2-?", comp[["Neu5Gc"]]))
   if (length(sia)) {
-    pieces <- c(list(core), frags)
+    pieces <- all_pieces()
     sites  <- lapply(pieces, .sialic_sites)
-    if (sum(lengths(sites)) == length(sia) && length(unique(sia)) == 1L) {
+    if (!open_acceptors && sum(lengths(sites)) == length(sia) && length(unique(sia)) == 1L) {
       kind <- strsplit(sia[1L], "|", fixed = TRUE)[[1L]]
       for (i in seq_along(pieces)) {
         for (s in sites[[i]]) pieces[[i]] <- .add_residue(pieces[[i]], s, kind[1L], kind[2L])
       }
-      core  <- pieces[[1L]]
-      frags <- pieces[-1L]
+      core <- pieces[[1L]]; frags <- pieces[-1L]
       placed["sialic"] <- TRUE
     } else {
       floats <- c(floats, vapply(strsplit(sia, "|", fixed = TRUE), function(k) {
@@ -328,27 +450,66 @@
     }
   }
 
+  # --- Fucose: core when every option has it there (evidence, or no antenna
+  # site could take it); antenna fucoses placed when they fill every site.
+  fuc_left <- n_fuc
+  if (n_fuc > 0L && all(opt$c == 1L)) {
+    core <- .add_residue(core, .tree_info(core)$root, "Fuc", "a1-6")
+    fuc_left <- fuc_left - 1L
+    placed["core_fucose"] <- TRUE
+  }
+  core_known <- all(opt$c == opt$c[1L])
+  if (fuc_left > 0L && core_known && !open_acceptors && n_float_caps == 0L &&
+      placed[["sialic"]] == (length(sia) > 0L)) {
+    pieces <- all_pieces()
+    sites <- lapply(seq_along(pieces), function(i) {
+      s <- .acceptors(pieces[[i]], i == 1L)
+      list(glc = s$capped, gal = s$gal_term)
+    })
+    if (sum(vapply(sites, function(s) length(s$glc) + length(s$gal), numeric(1L))) == fuc_left) {
+      for (i in seq_along(pieces)) {
+        A <- .tree_info(pieces[[i]])
+        for (v in sites[[i]]$glc) pieces[[i]] <- .add_residue(pieces[[i]], v, "Fuc", .antenna_fuc_linkage(A, v))
+        for (v in sites[[i]]$gal) pieces[[i]] <- .add_residue(pieces[[i]], v, "Fuc", "a1-2")
+      }
+      core <- pieces[[1L]]; frags <- pieces[-1L]
+      fuc_left <- 0L
+      placed["antenna_fucose"] <- TRUE
+    }
+  }
+  floats <- c(floats, rep("{Fuc(a1-?)}", fuc_left))
+
   iupac <- tryCatch({
     s <- paste0(paste(c(vapply(frags, .fragment_iupac, character(1L)), floats), collapse = ""),
                 .graph_iupac(core))
     as.character(glyrepr::as_glycan_structure(s))
   }, error = function(e) NA_character_)
   if (is.na(iupac)) return(NULL)
-  list(iupac = iupac, placed = placed)
+
+  fa <- n_fuc - opt$c
+  list(
+    iupac          = iupac,
+    placed         = placed,
+    lacdinac_count = if (dmin == dmax) as.integer(dmin + sum(vapply(st, function(s) s$galnac, numeric(1L)))) else NA_integer_,
+    antenna_fucose = if (all(fa > 0L)) TRUE else if (all(fa == 0L)) FALSE else NA
+  )
 }
 
 # Does an annotation have exactly the composition's residues?
 #' @noRd
 .matches_composition <- function(iupac, comp) {
-  s <- glyrepr::as_glycan_structure(iupac)
+  # Counted on the graph: glyrepr's count_mono() can't count concrete residues
+  # in a structure that also has generic ones (e.g. a floating HexNAc).
+  mono <- igraph::vertex_attr(.parse_graph(iupac), "mono")
   n_sia <- comp[["Neu5Ac"]] + comp[["a23neu5Ac"]] + comp[["a26neu5Ac"]]
-  all(
-    glyrepr::count_mono(s, "Hex")    == comp[["Hex"]],
-    glyrepr::count_mono(s, "HexNAc") == comp[["HexNAc"]],
-    glyrepr::count_mono(s, "Fuc")    == comp[["Fuc"]],
-    glyrepr::count_mono(s, "Neu5Ac") == n_sia,
-    glyrepr::count_mono(s, "Neu5Gc") == comp[["Neu5Gc"]]
-  )
+  isTRUE(all(
+    sum(mono %in% c("Hex", "Man", "Gal", "Glc"))          == comp[["Hex"]],
+    sum(mono %in% c("HexNAc", "GlcNAc", "GalNAc"))        == comp[["HexNAc"]],
+    sum(mono %in% c("dHex", "Fuc"))                       == comp[["Fuc"]],
+    sum(mono == "Neu5Ac")                                 == n_sia,
+    sum(mono == "Neu5Gc")                                 == comp[["Neu5Gc"]],
+    length(mono) == comp[["Hex"]] + comp[["HexNAc"]] + comp[["Fuc"]] + n_sia + comp[["Neu5Gc"]]
+  ))
 }
 
 # ==============================================================================
@@ -360,18 +521,21 @@
 #' @param iupac,conf Candidate records (may be empty) and their glydb
 #'   confidence.
 #' @param comp Parsed composition.
-#' @return list(iupac, source, antenna_count, n_floating, skeletons, placed),
-#'   with `iupac = NA` if nothing could be built.
+#' @return list(iupac, source, antenna_count, n_floating, skeletons, placed,
+#'   lacdinac_count, antenna_fucose), the last two NA when undetermined, with
+#'   `iupac = NA` if nothing could be built.
 #' @noRd
 evidence_annotation <- function(iupac, conf, comp,
                                 core_fucose        = NA,
                                 bisecting_glcnac   = NA,
                                 antennae           = NULL,
+                                lacdinac           = NA,
                                 no_evidence_weight = 0.25,
                                 min_prob           = 0.05,
                                 max_variants       = 1024L) {
   fail <- list(iupac = NA_character_, source = "none", antenna_count = NA_integer_,
-               n_floating = NA_integer_, skeletons = NULL, placed = NULL)
+               n_floating = NA_integer_, skeletons = NULL, placed = NULL,
+               lacdinac_count = NA_integer_, antenna_fucose = NA)
   n_sia <- comp[["Neu5Ac"]] + comp[["a23neu5Ac"]] + comp[["a26neu5Ac"]] + comp[["Neu5Gc"]]
 
   # --- 1-2. Stripped forms of every record ---------------------------------
@@ -379,8 +543,9 @@ evidence_annotation <- function(iupac, conf, comp,
   if (length(iupac)) {
     w <- tapply(.evidence_weight(conf, no_evidence_weight), as.character(iupac), sum)
     graphs <- .graphs_of(glyrepr::as_glycan_structure(names(w)))
+    min_arms <- if (comp[["Hex"]] >= 3L) 2L else 0L
     pieces <- lapply(seq_along(w), function(i) {
-      f <- .stripped_forms(graphs[[i]], max_variants)
+      f <- .stripped_forms(graphs[[i]], max_variants, min_arms)
       if (!length(f)) return(NULL)
       data.frame(form = f, weight = w[[i]] / length(f), stringsAsFactors = FALSE)
     })
@@ -440,13 +605,15 @@ evidence_annotation <- function(iupac, conf, comp,
   if (is.null(parts)) return(fail)
 
   # --- 5. Add stripped residues back ----------------------------------------
-  res <- .add_back(parts$core, parts$frags, comp, core_fucose, bisecting_glcnac)
+  res <- .add_back(parts$core, parts$frags, comp, core_fucose, bisecting_glcnac,
+                   lacdinac, antennae)
   if (is.null(res) || !.matches_composition(res$iupac, comp)) {
     if (source == "database") {
       # Database core didn't fit (unusual records): fall back to biosynthesis.
       parts <- tryCatch(.build_core_structure(comp, antennae), error = function(e) NULL)
       res <- if (is.null(parts)) NULL else .add_back(parts$core, parts$frags, comp,
-                                                     core_fucose, bisecting_glcnac)
+                                                     core_fucose, bisecting_glcnac,
+                                                     lacdinac, antennae)
       source <- "biosynthesis"
       if (is.null(res) || !.matches_composition(res$iupac, comp)) return(fail)
     } else {
@@ -457,7 +624,8 @@ evidence_annotation <- function(iupac, conf, comp,
   # Antenna count is known only if nothing GlcNAc-rooted floats.
   floating_glcnac <- any(vapply(parts$frags, function(g) {
     igraph::vertex_attr(g, "mono")[.tree_info(g)$root] == "GlcNAc"
-  }, logical(1L))) || grepl("{GlcNAc(", res$iupac, fixed = TRUE)
+  }, logical(1L))) || grepl("{GlcNAc(", res$iupac, fixed = TRUE) ||
+    grepl("{HexNAc(", res$iupac, fixed = TRUE)
   n_ant <- if (!is.null(antennae)) {
     as.integer(antennae)
   } else if (floating_glcnac) {
@@ -472,7 +640,9 @@ evidence_annotation <- function(iupac, conf, comp,
     antenna_count = n_ant,
     n_floating    = lengths(regmatches(res$iupac, gregexpr("{", res$iupac, fixed = TRUE))),
     skeletons     = skeletons,
-    placed        = res$placed
+    placed        = res$placed,
+    lacdinac_count = res$lacdinac_count,
+    antenna_fucose = res$antenna_fucose
   )
 }
 
@@ -483,14 +653,16 @@ evidence_annotation <- function(iupac, conf, comp,
 #' One composition_to_iupac() row holding the evidence-limited annotation.
 #' @noRd
 .evidence_row <- function(ev, composition, glycan_type, species, comp,
-                          core_fucose, bisecting_glcnac, antennae, ambiguity) {
+                          core_fucose, bisecting_glcnac, antennae, ambiguity,
+                          lacdinac = NA) {
   row <- empty_glycan_result(composition, glycan_type)
   iupac <- ev$iupac
 
   given <- c(
     if (!is.na(core_fucose))      paste0("core fucose = ", core_fucose),
     if (!is.na(bisecting_glcnac)) paste0("bisecting GlcNAc = ", bisecting_glcnac),
-    if (!is.null(antennae))       paste0("antennae = ", antennae),
+    if (!is.na(lacdinac))         paste0("LacDiNAc = ", lacdinac),
+    if (!is.null(antennae))      paste0("antennae = ", antennae),
     if (comp[["a23neu5Ac"]] > 0L) paste0(comp[["a23neu5Ac"]], " x a2-3 Neu5Ac (Am)"),
     if (comp[["a26neu5Ac"]] > 0L) paste0(comp[["a26neu5Ac"]], " x a2-6 Neu5Ac (E)")
   )
@@ -502,7 +674,9 @@ evidence_annotation <- function(iupac, conf, comp,
   row$structural_isomer  <- "evidence_annotation"
   row$iupac_condensed    <- iupac
   row$core_fucose        <- if (comp[["Fuc"]] == 0L) FALSE else if (isTRUE(ev$placed[["core_fucose"]])) TRUE else NA
-  row$bisecting_glcnac   <- if (isTRUE(ev$placed[["bisect"]])) TRUE else if (grepl("{GlcNAc(", iupac, fixed = TRUE)) NA else FALSE
+  row$bisecting_glcnac   <- if (isTRUE(ev$placed[["bisect"]])) TRUE else if (grepl("{GlcNAc(", iupac, fixed = TRUE) || grepl("{HexNAc(", iupac, fixed = TRUE)) NA else FALSE
+  row$antenna_fucose     <- ev$antenna_fucose
+  row$lacdinac_count     <- ev$lacdinac_count
   row$antenna_count      <- ev$antenna_count
   row$sialyl_linkage     <- if (length(links)) paste(links, collapse = "; ") else NA_character_
   row$features_confirmed <- if (length(given)) paste("evidence given:", paste(given, collapse = "; ")) else "composition only"

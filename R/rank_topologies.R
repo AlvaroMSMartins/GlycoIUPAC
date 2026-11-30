@@ -568,6 +568,7 @@ annotate_compositions <- function(compositions,
         core_fucose        = args$core_fucose %||% NA,
         bisecting_glcnac   = args$bisecting_glcnac %||% NA,
         antennae           = args$antennae,
+        lacdinac           = args$lacdinac %||% NA,
         no_evidence_weight = no_evidence_weight,
         min_prob           = consensus_min_prob
       )

@@ -12,7 +12,11 @@
 #' @param forbidden_motifs Optional character vector of forbidden motifs.
 #' @param core_fucose Logical or NA. Filter for core fucose presence.
 #' @param bisecting_glcnac Logical or NA. Filter for bisecting GlcNAc.
-#' @param lacdinac Logical or NA. Filter for LacDiNAc.
+#' @param lacdinac Logical or NA. Filter for LacDiNAc. In the evidence-limited
+#'   annotation, `NA` writes an extra HexNAc that could be either GlcNAc or a
+#'   LacDiNAc GalNAc as a floating `{HexNAc(?1-?)}`; `TRUE` requires at least
+#'   one `GalNAc(b1-4)` (floating, or on the antennae when its sites are
+#'   unique); `FALSE` makes every extra HexNAc a GlcNAc.
 #' @param ignore_linkages Logical. If TRUE, motif matching ignores specific linkages. Defaults to FALSE.
 #' @param max_candidates Integer. Maximum number of candidates to return. Defaults to 100L.
 #' @param keep_unfiltered Logical. If TRUE, retains candidates that fail motif filters but flags them with warnings. Defaults to FALSE.
@@ -113,10 +117,12 @@ composition_to_iupac <- function(
     ev <- evidence_annotation(records, conf, comp,
                               core_fucose = core_fucose,
                               bisecting_glcnac = bisecting_glcnac,
-                              antennae = antennae)
+                              antennae = antennae,
+                              lacdinac = lacdinac)
     if (is.na(ev$iupac)) return(out_df)
     row <- .evidence_row(ev, composition, glycan_type, species, comp,
-                         core_fucose, bisecting_glcnac, antennae, ambiguity)
+                         core_fucose, bisecting_glcnac, antennae, ambiguity,
+                         lacdinac = lacdinac)
     if (is.null(out_df) || nrow(out_df) == 0L || all(is.na(out_df$iupac_condensed))) {
       return(row)
     }
