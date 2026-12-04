@@ -33,7 +33,8 @@ empty_glycan_result <- function(composition, glycan_type) {
 }
 
 #' @noRd
-parse_motif_rules <- function(core_fuc, bisect_glcnac, lacdinac, req, pref, forb) {
+parse_motif_rules <- function(core_fuc, bisect_glcnac, lacdinac, req, pref, forb,
+                              sialyl_lewis = NA) {
   feat_req  <- character()
   feat_forb <- character()
 
@@ -53,6 +54,12 @@ parse_motif_rules <- function(core_fuc, bisect_glcnac, lacdinac, req, pref, forb
     feat_req <- c(feat_req, .DEFAULT_MOTIFS["lacdinac"])
   } else if (identical(lacdinac, FALSE)) {
     feat_forb <- c(feat_forb, .DEFAULT_MOTIFS["lacdinac"])
+  }
+
+  if (isTRUE(sialyl_lewis)) {
+    feat_req <- c(feat_req, .DEFAULT_MOTIFS["sialyl_lewis"])
+  } else if (identical(sialyl_lewis, FALSE)) {
+    feat_forb <- c(feat_forb, .DEFAULT_MOTIFS["sialyl_lewis"])
   }
 
   clean_vec <- function(x) {
@@ -156,12 +163,37 @@ filter_db_by_composition <- function(db, comp, glycan_type, species) {
   db[idx, , drop = FALSE]
 }
 
+#' Parse motif strings before glymotif sees them
+#'
+#' glymotif parses character motifs with glyparse::auto_parse(), whose format
+#' detection costs several minutes the first time it runs in a session. The
+#' motifs here are IUPAC-condensed, so the direct parser gives the same result
+#' at once. Anything it can't parse (e.g. GGM motif names) is passed on as is.
+#' @noRd
+.as_motif_structures <- function(motifs) {
+  if (!is.character(motifs) || !length(motifs)) return(motifs)
+  key <- paste(names(motifs), motifs, sep = "\r", collapse = "\n")
+  hit <- .motif_cache[[key]]
+  if (!is.null(hit)) return(hit)
+  out <- tryCatch({
+    s <- glyparse::parse_iupac_condensed(unname(motifs))
+    if (anyNA(s)) motifs else {
+      names(s) <- if (is.null(names(motifs))) motifs else names(motifs)
+      s
+    }
+  }, error = function(e) motifs)
+  assign(key, out, envir = .motif_cache)
+  out
+}
+.motif_cache <- new.env(parent = emptyenv())
+
 #' @noRd
 get_motif_matrix <- function(glycans, motifs, ignore_linkages) {
   if (is.null(motifs) || length(motifs) == 0L || length(glycans) == 0L) return(NULL)
 
   # Direct vectorized call avoids PSOCK worker startup overhead and respects user plans
-  mat <- as.matrix(glymotif::have_motifs(glycans, motifs, ignore_linkages = ignore_linkages))
+  mat <- as.matrix(glymotif::have_motifs(glycans, .as_motif_structures(motifs),
+                                         ignore_linkages = ignore_linkages))
   if (is.null(colnames(mat))) {
     colnames(mat) <- if (!is.null(names(motifs))) names(motifs) else motifs
   }

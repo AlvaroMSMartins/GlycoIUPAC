@@ -12,6 +12,7 @@ Imports:
     igraph,
     glydb,
     glymotif,
+    glyparse,
     glyrepr,
     glydraw
 URL: https://github.com/AlvaroMSMartins/GlycoIUPAC

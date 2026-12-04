@@ -6,7 +6,11 @@
   core_fucose      = "[Fuc(a1-6)]GlcNAc(b1-",
   bisecting_glcnac = "[GlcNAc(b1-4)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-",
   lacdinac         = "GalNAc(b1-4)GlcNAc(b1-",
-  lacnac           = "Gal(b1-4)GlcNAc(b1-"
+  lacnac           = "Gal(b1-4)GlcNAc(b1-",
+  # Sialyl Lewis, type 1 (SLeA) or type 2 (SLeX): sialylated Gal and a fucose
+  # on the same GlcNAc. "?" in a motif matches any linkage, so records with
+  # unknown linkages match too.
+  sialyl_lewis     = "Neu5Ac(a2-?)Gal(b1-?)[Fuc(a1-?)]GlcNAc(b1-"
 )
 
 # a23neu5Ac and a26neu5Ac motif strings

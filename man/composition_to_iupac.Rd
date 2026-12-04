@@ -15,6 +15,7 @@ composition_to_iupac(
   core_fucose = NA,
   bisecting_glcnac = NA,
   lacdinac = NA,
+  sialyl_lewis = NA,
   ignore_linkages = FALSE,
   max_candidates = 100L,
   keep_unfiltered = FALSE,
@@ -47,6 +48,19 @@ annotation, \code{NA} writes an extra HexNAc that could be either GlcNAc or a
 LacDiNAc GalNAc as a floating \verb{\{HexNAc(?1-?)\}}; \code{TRUE} requires at least
 one \code{GalNAc(b1-4)} (floating, or on the antennae when its sites are
 unique); \code{FALSE} makes every extra HexNAc a GlcNAc.}
+
+\item{sialyl_lewis}{Logical or NA. Sialyl Lewis evidence (e.g. an MS2
+fragment), without telling SLeX from SLeA: a sialylated Gal with a fucose
+on the same GlcNAc (\verb{Neu5Ac(a2-?)Gal(b1-?)[Fuc(a1-?)]GlcNAc}). \code{TRUE}
+keeps only database records with the motif, \code{FALSE} drops them; records
+with unknown linkages at that spot count as having it, but records whose
+only fucose is the core fucose or whose sialic acids are all a2-6 are
+dropped by \code{TRUE}. The evidence-limited annotation builds its core
+structure from every record (sialic acids and fucoses are stripped first
+anyway); there \code{TRUE} makes at least one fucose an antenna
+fucose and one sialic acid a2-3; a sialyl Lewis unit that can be placed
+is written \verb{Neu5Ac(a2-3)Gal(b1-3/4)[Fuc(a1-3/4)]GlcNAc}. \code{FALSE} keeps
+fucoses off the GlcNAc of sialylated antennae.}
 
 \item{ignore_linkages}{Logical. If TRUE, motif matching ignores specific linkages. Defaults to FALSE.}
 

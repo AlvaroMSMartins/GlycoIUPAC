@@ -17,6 +17,18 @@
 #'   LacDiNAc GalNAc as a floating `{HexNAc(?1-?)}`; `TRUE` requires at least
 #'   one `GalNAc(b1-4)` (floating, or on the antennae when its sites are
 #'   unique); `FALSE` makes every extra HexNAc a GlcNAc.
+#' @param sialyl_lewis Logical or NA. Sialyl Lewis evidence (e.g. an MS2
+#'   fragment), without telling SLeX from SLeA: a sialylated Gal with a fucose
+#'   on the same GlcNAc (`Neu5Ac(a2-?)Gal(b1-?)[Fuc(a1-?)]GlcNAc`). `TRUE`
+#'   keeps only database records with the motif, `FALSE` drops them; records
+#'   with unknown linkages at that spot count as having it, but records whose
+#'   only fucose is the core fucose or whose sialic acids are all a2-6 are
+#'   dropped by `TRUE`. The evidence-limited annotation builds its core
+#'   structure from every record (sialic acids and fucoses are stripped first
+#'   anyway); there `TRUE` makes at least one fucose an antenna
+#'   fucose and one sialic acid a2-3; a sialyl Lewis unit that can be placed
+#'   is written `Neu5Ac(a2-3)Gal(b1-3/4)[Fuc(a1-3/4)]GlcNAc`. `FALSE` keeps
+#'   fucoses off the GlcNAc of sialylated antennae.
 #' @param ignore_linkages Logical. If TRUE, motif matching ignores specific linkages. Defaults to FALSE.
 #' @param max_candidates Integer. Maximum number of candidates to return. Defaults to 100L.
 #' @param keep_unfiltered Logical. If TRUE, retains candidates that fail motif filters but flags them with warnings. Defaults to FALSE.
@@ -77,6 +89,7 @@ composition_to_iupac <- function(
     core_fucose      = NA,
     bisecting_glcnac = NA,
     lacdinac         = NA,
+    sialyl_lewis     = NA,
 
     # Motif matching behaviour
     ignore_linkages = FALSE,
@@ -106,23 +119,33 @@ composition_to_iupac <- function(
   comp <- parse_composition(composition)
 
   # 2. Parse rules and motifs
+  for (nm in c("core_fucose", "bisecting_glcnac", "lacdinac", "sialyl_lewis")) {
+    v <- get(nm)
+    if (!is.logical(v) || length(v) != 1L) {
+      stop("`", nm, "` must be TRUE, FALSE or NA.", call. = FALSE)
+    }
+  }
   motif_rules <- parse_motif_rules(
     core_fucose, bisecting_glcnac, lacdinac,
-    required_motifs, preferred_motifs, forbidden_motifs
+    required_motifs, preferred_motifs, forbidden_motifs,
+    sialyl_lewis = sialyl_lewis
   )
 
   # Evidence-limited annotation row (needs every candidate record).
+  ev_input <- NULL   # evidence records when they differ from the listed ones
   with_evidence <- function(out_df, records, conf, ambiguity) {
     if (resolution != "evidence" || glycan_type != "N") return(out_df)
+    if (!is.null(ev_input)) { records <- ev_input$records; conf <- ev_input$conf }
     ev <- evidence_annotation(records, conf, comp,
                               core_fucose = core_fucose,
                               bisecting_glcnac = bisecting_glcnac,
                               antennae = antennae,
-                              lacdinac = lacdinac)
+                              lacdinac = lacdinac,
+                              sialyl_lewis = sialyl_lewis)
     if (is.na(ev$iupac)) return(out_df)
     row <- .evidence_row(ev, composition, glycan_type, species, comp,
                          core_fucose, bisecting_glcnac, antennae, ambiguity,
-                         lacdinac = lacdinac)
+                         lacdinac = lacdinac, sialyl_lewis = sialyl_lewis)
     if (is.null(out_df) || nrow(out_df) == 0L || all(is.na(out_df$iupac_condensed))) {
       return(row)
     }
@@ -140,6 +163,26 @@ composition_to_iupac <- function(
 
   # 3. Filter Database by Composition & Species
   db_match <- filter_db_by_composition(db, comp, glycan_type, species)
+
+  # Sialyl Lewis evidence. The evidence annotation strips sialic acids and
+  # fucoses before building its core structure, so it uses every record that
+  # passes the other rules: a record's own (unproven) sialic acid / fucose
+  # placement says nothing against the skeleton. The listed records must be
+  # able to carry the motif; glymotif can't check floating parts, so records
+  # whose only fucoses are core fucoses, or whose sialic acids are all a2-6,
+  # are dropped here.
+  if (!is.na(sialyl_lewis) && nrow(db_match) > 0L) {
+    if (resolution == "evidence" && glycan_type == "N") {
+      rules_ev <- parse_motif_rules(core_fucose, bisecting_glcnac, lacdinac,
+                                    required_motifs, preferred_motifs, forbidden_motifs)
+      sc <- score_and_filter_candidates(db_match, rules_ev, ignore_linkages, Inf, FALSE)
+      ok <- !((sc$miss_req %in% TRUE) | (sc$has_forb %in% TRUE))
+      ev_input <- list(records = sc$iupac[ok], conf = sc$db_conf[ok])
+    }
+    if (isTRUE(sialyl_lewis)) {
+      db_match <- db_match[.could_have_sialyl_lewis(db_match$glycan_structure), , drop = FALSE]
+    }
+  }
   if (nrow(db_match) == 0) return(no_records())
 
   # 4. Score, Filter, and Rank Candidates

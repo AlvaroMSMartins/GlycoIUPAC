@@ -229,15 +229,52 @@
 #' share (`core`, a graph) and the remaining residues of the first structure
 #' as detached pieces (`frags`, a list of graphs). NULL if it can't be built.
 #' @noRd
-.consensus_parts <- function(reps) {
-  reps <- unique(reps[!is.na(reps)])
+#'
+#' With `weights`, a residue of the first structure is shared when structures
+#' holding at least `min_support` of the total weight carry it (support only
+#' falls going out from the reducing end, so the shared part stays connected).
+#' Structures in `must` are always intersected, whatever the weights.
+#' @noRd
+.consensus_parts <- function(reps, weights = NULL, min_support = 1,
+                             must = character()) {
+  if (!is.null(weights)) {
+    ok <- !is.na(reps)
+    reps <- reps[ok]; weights <- weights[ok]
+    # Same structure twice: one entry with the summed weight.
+    weights <- as.numeric(tapply(weights, factor(reps, levels = unique(reps)), sum))
+    reps <- unique(reps)
+  } else {
+    reps <- unique(reps[!is.na(reps)])
+  }
+  must <- setdiff(unique(must[!is.na(must)]), reps[1L])
   if (length(reps) == 0L) return(NULL)
   tryCatch({
-    infos <- lapply(.graphs_of(glyrepr::as_glycan_structure(reps)), .tree_info)
+    infos <- lapply(.graphs_of(glyrepr::as_glycan_structure(c(reps, must))), .tree_info)
     A <- infos[[1L]]
-    core <- rep(TRUE, length(A$mono))
-    for (B in infos[-1L]) {
-      core <- seq_along(core) %in% .common_subtree(A, B, core)
+    n_rep <- length(reps)
+    if (is.null(weights)) {
+      core <- rep(TRUE, length(A$mono))
+      for (B in infos[-1L]) {
+        core <- seq_along(core) %in% .common_subtree(A, B, core)
+      }
+    } else {
+      support <- rep(weights[1L], length(A$mono))
+      for (i in seq_len(n_rep)[-1L]) {
+        shared <- .common_subtree(A, infos[[i]])
+        support[shared] <- support[shared] + weights[i]
+      }
+      core <- support >= min_support * sum(weights) - 1e-9
+      for (B in infos[-seq_len(n_rep)]) {
+        core <- seq_along(core) %in% .common_subtree(A, B, core)
+      }
+      # Keep it connected: drop anything whose parent was dropped.
+      changed <- TRUE
+      while (changed) {
+        drop <- core & A$parent > 0L & !core[pmax(A$parent, 1L)]
+        drop[A$root] <- FALSE
+        changed <- any(drop)
+        core[drop] <- FALSE
+      }
     }
     if (!core[A$root]) return(NULL)
 
@@ -569,6 +606,7 @@ annotate_compositions <- function(compositions,
         bisecting_glcnac   = args$bisecting_glcnac %||% NA,
         antennae           = args$antennae,
         lacdinac           = args$lacdinac %||% NA,
+        sialyl_lewis       = args$sialyl_lewis %||% NA,
         no_evidence_weight = no_evidence_weight,
         min_prob           = consensus_min_prob
       )

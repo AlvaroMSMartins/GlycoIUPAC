@@ -230,7 +230,7 @@ score_and_filter_candidates <- function(db_match,
   fuc    <- glyrepr::count_mono(ustr[top_u], "Fuc")
   no_fuc <- !is.na(fuc) & fuc == 0
   scan_defaults <- if (all(no_fuc)) setdiff(default_names, "core_fucose") else default_names
-  def_motifs    <- rules$defaults[scan_defaults]
+  def_motifs    <- .as_motif_structures(rules$defaults[scan_defaults])
 
   res <- .scan_motifs_safely(
     ustr[top_u], scan_defaults,

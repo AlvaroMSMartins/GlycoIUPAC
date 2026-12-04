@@ -189,6 +189,64 @@ test_that("antenna fucoses without Gal force LacDiNAc (H3N6F3)", {
   expect_true(is.na(ev(character(), "H3N6F3", lacdinac = FALSE)$iupac))
 })
 
+test_that("sialyl_lewis becomes a required / forbidden motif", {
+  m <- .DEFAULT_MOTIFS[["sialyl_lewis"]]
+  r <- parse_motif_rules(NA, NA, NA, NULL, NULL, NULL, sialyl_lewis = TRUE)
+  expect_true(m %in% r$required)
+  r <- parse_motif_rules(NA, NA, NA, NULL, NULL, NULL, sialyl_lewis = FALSE)
+  expect_true(m %in% r$forbidden)
+  r <- parse_motif_rules(NA, NA, NA, NULL, NULL, NULL)
+  expect_false(m %in% c(r$required, r$forbidden))
+})
+
+test_that("sialyl Lewis evidence places or labels the motif without choosing X or A", {
+  rec <- "Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc(b1-"
+  man3 <- "Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  sle_ant <- "{Neu5Ac(a2-3)Gal(b1-3/4)[Fuc(a1-3/4)]GlcNAc(b1-?)}"
+  # Two antennae could carry it: the sialyl Lewis antenna floats whole, so its
+  # sialic acid and fucose stay together; which arm it is on is unknown
+  a <- ev(rec, "H5N4S1F1", sialyl_lewis = TRUE)
+  expect_equal(a$iupac, canon(paste0(sle_ant, "{Gal(b1-4)GlcNAc(b1-?)}", man3)))
+  expect_false(a$placed[["core_fucose"]])
+  expect_true(a$placed[["sialyl_lewis"]])
+  a2 <- ev(character(), "H5N4S2F1", sialyl_lewis = TRUE)
+  expect_equal(a2$iupac, canon(paste0(sle_ant, "{Neu5Ac(a2-?)Gal(b1-4)GlcNAc(b1-?)}", man3)))
+
+  # One antenna only: the unit is placed, type 1 or 2 left open
+  b <- ev(character(), "H4N3S1F1", sialyl_lewis = TRUE)
+  expect_true(b$placed[["sialyl_lewis"]])
+  expect_true(grepl("Neu5Ac(a2-3)Gal(b1-3/4)[Fuc(a1-3/4)]GlcNAc", b$iupac, fixed = TRUE) ||
+              grepl("Fuc(a1-3/4)[Neu5Ac(a2-3)Gal(b1-3/4)]GlcNAc", b$iupac, fixed = TRUE))
+
+  # Every antenna sialylated and fucosylated: both are sialyl Lewis
+  c2 <- ev(character(), "H5N4S2F2", sialyl_lewis = TRUE, core_fucose = FALSE)
+  expect_false(grepl("{", c2$iupac, fixed = TRUE))
+  expect_equal(lengths(regmatches(c2$iupac, gregexpr("Fuc(a1-3/4)", c2$iupac, fixed = TRUE))), 2L)
+
+  # No sialyl Lewis and both Gal sialylated: the fucose must be core
+  d <- ev(character(), "H5N4S2F1", sialyl_lewis = FALSE)
+  expect_true(d$placed[["core_fucose"]])
+  expect_false(grepl("{", d$iupac, fixed = TRUE))
+
+  # Contradictions: no fucose, or only a2-6 sialic acids
+  expect_true(is.na(ev(character(), "H5N4S1", sialyl_lewis = TRUE)$iupac))
+  expect_true(is.na(ev(character(), "H5N4E1F1", sialyl_lewis = TRUE)$iupac))
+})
+
+test_that(".could_have_sialyl_lewis() drops records that can't carry the motif", {
+  x <- glyrepr::as_glycan_structure(c(
+    # core fucose only
+    "Neu5Ac(a2-3)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc(b1-",
+    # a2-6 sialic acid only
+    "Neu5Ac(a2-6)Gal(b1-4)[Fuc(a1-3)]GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-",
+    # sialyl Lewis X
+    "Neu5Ac(a2-3)Gal(b1-4)[Fuc(a1-3)]GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-",
+    # unknown linkages: possible
+    "{Neu5Ac(a2-?)}{Fuc(a1-?)}Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  ))
+  expect_equal(.could_have_sialyl_lewis(x), c(FALSE, FALSE, TRUE, TRUE))
+})
+
 test_that("known sialic acid linkages are kept on floating sialic acids", {
   expect_equal(ev(bi_a26, "H5N4E1")$iupac, canon(paste0("{Neu5Ac(a2-6)}", bi_core)))
   expect_equal(ev(bi_a26, "H5N4Am1")$iupac, canon(paste0("{Neu5Ac(a2-3)}", bi_core)))
@@ -197,6 +255,52 @@ test_that("known sialic acid linkages are kept on floating sialic acids", {
                canon(paste0("{Neu5Ac(a2-3)}{Neu5Ac(a2-6)}", bi_core)))
   # Two sites, two a2-6: placed
   expect_false(grepl("{", ev(bi_a26, "H5N4E2")$iupac, fixed = TRUE))
+})
+
+test_that(".fill_invariant_linkages() fills only linkages that never vary", {
+  g <- .parse_graph("Gal(?1-?)GlcNAc(?1-?)Man(?1-3)[Gal(?1-?)Gal(?1-?)GlcNAc(?1-2)Man(?1-?)]Man(?1-?)GlcNAc(?1-?)GlcNAc(b1-")
+  expect_equal(.graph_iupac(.fill_invariant_linkages(g)), canon(
+    "Gal(b1-?)GlcNAc(b1-?)Man(a1-3)[Gal(?1-?)Gal(b1-?)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"))
+  # Both arms unknown: which is a1-3 is not guessed
+  h <- .parse_graph("GlcNAc(?1-?)Man(?1-?)[Man(?1-?)]Man(?1-?)GlcNAc(?1-?)GlcNAc(b1-")
+  expect_true(grepl("Man(a1-?)", .graph_iupac(.fill_invariant_linkages(h)), fixed = TRUE))
+})
+
+test_that("the core takes the most specific linkage any record has", {
+  vague <- "Gal(b1-?)GlcNAc(b1-?)Man(a1-3)[Gal(b1-?)GlcNAc(b1-?)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  core <- .parse_graph(vague)
+  expect_equal(.graph_iupac(.refine_core_linkages(core, c(vague, bi_core))), canon(bi_core))
+  # Incompatible linkages are not taken
+  b13 <- gsub("Gal(b1-4)", "Gal(b1-3)", bi_core, fixed = TRUE)
+  expect_equal(.graph_iupac(.refine_core_linkages(.parse_graph(bi_core), b13)), canon(bi_core))
+  # Records that disagree (b1-3 vs b1-4) leave the linkage unknown
+  expect_equal(.graph_iupac(.refine_core_linkages(core, c(vague, bi_core, b13))),
+               canon(gsub("GlcNAc(b1-?)", "GlcNAc(b1-2)", vague, fixed = TRUE)))
+})
+
+test_that("truncated cores (one alpha-Man arm) are annotated", {
+  # H3N3S1: two Man and a Gal for the sialic acid; Man3 can't fit
+  a <- ev(character(), "H3N3S1")
+  expect_equal(a$source, "biosynthesis")
+  expect_equal(a$iupac, canon("Neu5Ac(a2-?)Gal(b1-4)GlcNAc(b1-2)Man(a1-?)Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"))
+  # H2N3F1: only two hexoses at all
+  expect_true(grepl("Man(a1-?)Man(b1-4)", ev(character(), "H2N3F1")$iupac, fixed = TRUE))
+  # A truncated database record is used, not dropped
+  trunc <- "Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-2)Man(a1-6)Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  b <- ev(trunc, "H3N3S1")
+  expect_equal(b$source, "database")
+  expect_true(grepl("Man(a1-6)Man(b1-4)", b$iupac, fixed = TRUE))
+  # When Man3 fits, it is still preferred
+  expect_true(grepl("Man(a1-3)[", ev(character(), "H3N3")$iupac, fixed = TRUE))
+})
+
+test_that("an antenna count doesn't place one record's arm-specific extension", {
+  # Poly-LacNAc on the a1-3 arm: with antennae = 2 the count is known, the
+  # arm carrying the extension is not
+  ext <- "Gal(b1-4)GlcNAc(b1-3)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  a <- ev(ext, "H6N5", antennae = 2)
+  expect_equal(a$iupac, canon(paste0("{Gal(b1-4)GlcNAc(b1-?)}", bi_core)))
+  expect_equal(a$antenna_count, 2L)
 })
 
 test_that("bisecting GlcNAc floats unless bisecting_glcnac = TRUE", {
@@ -239,6 +343,9 @@ test_that(".is_plausible_n_glycan() rejects odd placements", {
   expect_true(check(ok))
   expect_false(check(two))
   expect_false(check(on_sia))
+  # An antenna (b1-2) on the beta-Man
+  on_bman <- glyrepr::as_glycan_structure("Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Man(a1-6)][Gal(b1-4)GlcNAc(b1-2)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+  expect_false(check(on_bman))
 })
 
 # ---- Against the real database ---------------------------------------------
@@ -278,8 +385,41 @@ test_that("composition_to_iupac() puts the evidence annotation first", {
   expect_equal(nrow(db_only), 10)
   expect_false("evidence_annotation" %in% db_only$structural_isomer)
 
+  # Sialyl Lewis: the evidence core comes from every record, so the few
+  # motif records (with unknown linkages) don't shrink it to Man3
+  sle <- composition_to_iupac("H6N5S1F1", sialyl_lewis = TRUE, max_candidates = 50)
+  expect_equal(sle$structural_isomer[1], "evidence_annotation")
+  expect_false(grepl("?1-?", sle$iupac_condensed[1], fixed = TRUE))
+  expect_true(grepl("GlcNAc(b1-2)Man(a1-3)", sle$iupac_condensed[1], fixed = TRUE))
+  # Listed records can all carry the motif
+  expect_true(all(.could_have_sialyl_lewis(glyrepr::as_glycan_structure(sle$iupac_condensed[-1]))))
+
   # Composition with no database record still gets an annotation
   none <- composition_to_iupac("H7N6S4F1", db = glydb::glydb_data[0, ])
   expect_equal(nrow(none), 1)
   expect_equal(none$db_match_status, "biosynthesis_only")
+})
+
+test_that("a weighted consensus isn't vetoed by small minorities", {
+  a2g2   <- "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  hybrid <- "GlcNAc(b1-2)Man(a1-3)[Man(a1-3)[Man(a1-6)]Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  core_of <- function(p) .graph_iupac(p$core)
+  # Unweighted: intersection, so the hybrid removes the a1-6 antenna.
+  expect_equal(core_of(.consensus_parts(c(a2g2, hybrid))),
+               "GlcNAc(b1-2)Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+  # Weighted: 85% carry the whole structure.
+  expect_equal(core_of(.consensus_parts(c(a2g2, hybrid), c(0.85, 0.15), 0.8)), a2g2)
+  # Not enough support: back to the shared part.
+  expect_equal(core_of(.consensus_parts(c(a2g2, hybrid), c(0.6, 0.4), 0.8)),
+               "GlcNAc(b1-2)Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+  # A required structure still vetoes.
+  expect_equal(core_of(.consensus_parts(c(a2g2, hybrid), c(0.85, 0.15), 0.8, must = hybrid)),
+               "GlcNAc(b1-2)Man(a1-3)[Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+})
+
+test_that("H5N4 evidence annotation is the biantennary A2G2", {
+  skip_on_cran()
+  r <- composition_to_iupac("H5N4")
+  expect_equal(r$iupac_condensed[1],
+               "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
 })
