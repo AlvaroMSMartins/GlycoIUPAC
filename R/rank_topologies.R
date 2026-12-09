@@ -155,10 +155,12 @@
   }
   go(1L, rep(FALSE, length(cb)), 0, best_pick)
 
-  nodes <- unlist(lapply(seq_along(ca), function(i) {
-    if (is.na(best_pick[i])) integer() else res[[i, best_pick[i]]]$nodes
-  }), use.names = FALSE)
-  list(size = best_s, nodes = nodes)
+  picked <- lapply(seq_along(ca), function(i) {
+    if (is.na(best_pick[i])) NULL else res[[i, best_pick[i]]]
+  })
+  nodes <- unlist(lapply(picked, function(r) r$nodes), use.names = FALSE)
+  map   <- unlist(lapply(picked, function(r) r$map))
+  list(size = best_s, nodes = nodes, map = if (is.null(map)) integer() else map)
 }
 
 # Nodes of tree A (restricted to `allowed`) that belong to the largest
@@ -166,26 +168,50 @@
 # the same monosaccharide and compatible linkages; identical linkages win ties
 # (so the a1-3 and a1-6 arms are not swapped).
 #' @noRd
-.common_subtree <- function(A, B, allowed = rep(TRUE, length(A$mono))) {
+#' With `ignore_links`, residues are matched on monosaccharide alone (compatible
+#' linkages still win ties); with `with_map`, returns the matched B node for
+#' each A node (a vector named by the A node) instead of the A nodes.
+.common_subtree <- function(A, B, allowed = rep(TRUE, length(A$mono)),
+                            ignore_links = FALSE, with_map = FALSE) {
   memo <- new.env(parent = emptyenv())
   rec <- function(u, v) {
     key <- paste(u, v)
     hit <- memo[[key]]
     if (!is.null(hit)) return(hit)
+    compatible <- .linkage_compatible(A$link[u], B$link[v])
     res <- if (!allowed[u] || A$mono[u] != B$mono[v] ||
-               !.linkage_compatible(A$link[u], B$link[v])) {
-      list(size = 0, nodes = integer())
+               (!ignore_links && !compatible)) {
+      list(size = 0, nodes = integer(), map = integer())
     } else {
       ca <- A$children[[u]]
       ca <- ca[allowed[ca]]
       best <- .best_child_matching(ca, B$children[[v]], rec)
       bonus <- if (identical(A$link[u], B$link[v])) 1e-3 else 0
-      list(size = 1 + bonus + best$size, nodes = c(u, best$nodes))
+      if (ignore_links && compatible) bonus <- bonus + 1e-2
+      list(size = 1 + bonus + best$size, nodes = c(u, best$nodes),
+           map = c(stats::setNames(v, u), best$map))
     }
     assign(key, res, envir = memo)
     res
   }
-  rec(A$root, B$root)$nodes
+  r <- rec(A$root, B$root)
+  if (with_map) r$map else r$nodes
+}
+
+# The linkage two disagreeing linkages share: the anomer if they agree, and the
+# positions of both ("a1-3" + "a1-6" -> "a1-3/6"; "b1-4" + "a1-4" -> "?1-4").
+#' @noRd
+.merge_linkages <- function(a, b) {
+  pa <- strsplit(a, "-", fixed = TRUE)[[1L]]
+  pb <- strsplit(b, "-", fixed = TRUE)[[1L]]
+  if (length(pa) != 2L || length(pb) != 2L) return("??-?")
+  ano_a <- substr(pa[1L], 1L, 1L); ano_b <- substr(pb[1L], 1L, 1L)
+  ano <- if (ano_a == ano_b) ano_a else "?"
+  c1 <- if (pa[1L] == pb[1L]) substring(pa[1L], 2L) else
+    if (substring(pa[1L], 2L) == substring(pb[1L], 2L)) substring(pa[1L], 2L) else "?"
+  pos <- c(strsplit(pa[2L], "/", fixed = TRUE)[[1L]], strsplit(pb[2L], "/", fixed = TRUE)[[1L]])
+  pos <- if ("?" %in% pos) "?" else paste(sort(unique(pos)), collapse = "/")
+  paste0(ano, c1, "-", pos)
 }
 
 # Graphs of a structure vector, always as a list.
@@ -236,7 +262,7 @@
 #' Structures in `must` are always intersected, whatever the weights.
 #' @noRd
 .consensus_parts <- function(reps, weights = NULL, min_support = 1,
-                             must = character()) {
+                             must = character(), min_contra = 0.05) {
   if (!is.null(weights)) {
     ok <- !is.na(reps)
     reps <- reps[ok]; weights <- weights[ok]
@@ -258,12 +284,32 @@
         core <- seq_along(core) %in% .common_subtree(A, B, core)
       }
     } else {
+      # Support is counted on the monosaccharide topology; a residue whose
+      # linkage some structures contradict keeps only what they all share
+      # ("a1-3" vs "a1-6" -> "a1-3/6"), unless the contradicting weight is
+      # below `min_contra`.
+      total   <- sum(weights)
       support <- rep(weights[1L], length(A$mono))
+      contra  <- rep(0, length(A$mono))
+      merged  <- A$link
       for (i in seq_len(n_rep)[-1L]) {
-        shared <- .common_subtree(A, infos[[i]])
-        support[shared] <- support[shared] + weights[i]
+        B <- infos[[i]]
+        m <- .common_subtree(A, B, ignore_links = TRUE, with_map = TRUE)
+        u <- as.integer(names(m))
+        support[u] <- support[u] + weights[i]
+        for (k in seq_along(u)) {
+          if (u[k] == A$root || .linkage_compatible(A$link[u[k]], B$link[m[[k]]])) next
+          contra[u[k]] <- contra[u[k]] + weights[i]
+          merged[u[k]] <- .merge_linkages(merged[u[k]], B$link[m[[k]]])
+        }
       }
-      core <- support >= min_support * sum(weights) - 1e-9
+      weak <- contra >= min_contra * total - 1e-9 & contra > 0
+      if (any(weak)) {
+        A$link[weak] <- merged[weak]
+        el <- igraph::as_edgelist(A$g, names = FALSE)
+        A$g <- igraph::set_edge_attr(A$g, "linkage", value = A$link[el[, 2]])
+      }
+      core <- support >= min_support * total - 1e-9
       for (B in infos[-seq_len(n_rep)]) {
         core <- seq_along(core) %in% .common_subtree(A, B, core)
       }

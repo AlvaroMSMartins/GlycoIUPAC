@@ -15,6 +15,9 @@ Imports:
     glyparse,
     glyrepr,
     glydraw
+Remotes:
+    glycoverse/glydb
+Additional_repositories: https://glycoverse.r-universe.dev
 URL: https://github.com/AlvaroMSMartins/GlycoIUPAC
 BugReports: https://github.com/AlvaroMSMartins/GlycoIUPAC/issues
 Suggests: 

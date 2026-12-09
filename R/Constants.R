@@ -3,8 +3,11 @@
 # Internal package constants
 
 .DEFAULT_MOTIFS <- c(
-  core_fucose      = "[Fuc(a1-6)]GlcNAc(b1-",
-  bisecting_glcnac = "[GlcNAc(b1-4)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-",
+  # The reducing-end anomer is written unknown ("??"): it means nothing for a
+  # released N-glycan, and a specific "b" would not match records that leave it
+  # unknown ("?1-", "??-") or give the alditol.
+  core_fucose      = "[Fuc(a1-6)]GlcNAc(??-",
+  bisecting_glcnac = "[GlcNAc(b1-4)]Man(b1-4)GlcNAc(b1-4)GlcNAc(??-",
   lacdinac         = "GalNAc(b1-4)GlcNAc(b1-",
   lacnac           = "Gal(b1-4)GlcNAc(b1-",
   # Sialyl Lewis, type 1 (SLeA) or type 2 (SLeX): sialylated Gal and a fucose

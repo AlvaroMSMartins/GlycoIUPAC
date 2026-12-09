@@ -61,6 +61,32 @@
   sum(A$mono[kids] == "GlcNAc")
 }
 
+# Branches on the wrong arm for human N-glycan biosynthesis: GnT-IV adds
+# GlcNAc(b1-4) to the a1-3 arm and GnT-V GlcNAc(b1-6) to the a1-6 arm, so
+# GlcNAc(b1-6) on Man(a1-3) or GlcNAc(b1-4) on Man(a1-6) (GnT-VI, not made in
+# humans) usually means the record has its arms swapped.
+#' @noRd
+.unusual_branching <- function(A) {
+  core <- .core_nodes(A)
+  for (arm in core$arms) {
+    kids <- A$children[[arm]]
+    kids <- kids[A$mono[kids] == "GlcNAc"]
+    pos <- sub("^.*-", "", A$link[kids])
+    if (A$link[arm] == "a1-3" && any(pos == "6")) return(TRUE)
+    if (A$link[arm] == "a1-6" && any(pos == "4")) return(TRUE)
+  }
+  FALSE
+}
+
+# Does anything other than a sialic acid (polysialic acid) sit on a sialic
+# acid? No cell makes that; such a record is malformed.
+#' @noRd
+.has_residue_on_sialic <- function(A) {
+  mono <- igraph::vertex_attr(A$g, "mono")   # without substituents
+  kids <- which(A$parent > 0L)
+  any(mono[A$parent[kids]] %in% .SIALIC & !(mono[kids] %in% .SIALIC))
+}
+
 # Is a fully defined structure a biosynthetically sensible N-glycan?
 # Used to discard placements of floating parts that glyrepr proposes but a cell
 # would not make (two sialic acids on one Gal, LacNAc on a sialic acid, ...).
@@ -305,6 +331,10 @@
 # (Stripping also removes LacDiNAc GalNAc: see .strip_uncertain().)
 #' @noRd
 .stripped_forms <- function(g, max_variants, min_arms = 0L) {
+  # Malformed records (e.g. two antennae written in a row, so a GlcNAc sits on
+  # a sialic acid) would lose part of their structure when the sialic acid is
+  # stripped and pass as a smaller skeleton: leave them out.
+  if (.has_residue_on_sialic(.tree_info(g))) return(character())
   floating <- length(igraph::graph_attr(g, "floating_parts")) > 0L
   variants <- if (!floating) {
     list(g)
@@ -801,6 +831,9 @@
   list(
     iupac          = iupac,
     placed         = placed,
+    # Hexoses in no piece: stripping never removes a hexose, so these are
+    # residues the structure it started from did not have.
+    unexplained_hex = as.integer(H),
     lacdinac_count = if (dmin == dmax) as.integer(dmin + sum(vapply(st, function(s) s$galnac, numeric(1L)))) else NA_integer_,
     antenna_fucose = if (all(fa > 0L)) TRUE else if (all(fa == 0L)) FALSE else NA
   )
@@ -845,7 +878,8 @@ evidence_annotation <- function(iupac, conf, comp,
                                 no_evidence_weight = 0.25,
                                 min_prob           = 0.05,
                                 max_variants       = 1024L,
-                                consensus_support  = 0.8) {
+                                consensus_support  = 0.8,
+                                unusual_branch_weight = 0.25) {
   fail <- list(iupac = NA_character_, source = "none", antenna_count = NA_integer_,
                n_floating = NA_integer_, skeletons = NULL, placed = NULL,
                lacdinac_count = NA_integer_, antenna_fucose = NA)
@@ -872,6 +906,9 @@ evidence_annotation <- function(iupac, conf, comp,
     fg <- .graphs_of(glyrepr::as_glycan_structure(forms$form))
     forms$key      <- vapply(fg, .arm_key, character(1L))
     forms$antennae <- vapply(fg, function(g) .antenna_count(.tree_info(g)), integer(1L))
+    # Arms likely swapped: counted, but at `unusual_branch_weight` of the weight
+    unusual <- vapply(fg, function(g) .unusual_branching(.tree_info(g)), logical(1L))
+    forms$weight[unusual] <- forms$weight[unusual] * unusual_branch_weight
 
     if (!is.null(antennae)) {
       forms <- forms[forms$antennae == antennae, , drop = FALSE]
@@ -930,7 +967,15 @@ evidence_annotation <- function(iupac, conf, comp,
   res <- if (is.null(parts)) NULL else
     .add_back(parts$core, parts$frags, comp, core_fucose, bisecting_glcnac,
               lacdinac, antennae, sialyl_lewis)
-  if (is.null(res) || !.matches_composition(res$iupac, comp)) {
+  # The database skeletons explain too little when hexoses are left that none
+  # of them has; biosynthesis is used instead if it places every hexose, and
+  # only when its LacNAc antennae are not a guess: LacDiNAc is ruled out, or
+  # no HexNAc is spare (antenna GlcNAc beyond the Gal residues) to be a GalNAc.
+  spare_hexnac <- comp[["HexNAc"]] - 2L - isTRUE(bisecting_glcnac) - (comp[["Hex"]] - 3L)
+  short <- !is.null(res) && isTRUE(res$unexplained_hex > 0L) &&
+    !is.null(bio) && isTRUE(bio$res$unexplained_hex == 0L) &&
+    (isFALSE(lacdinac) || spare_hexnac <= 0L)
+  if (is.null(res) || short || !.matches_composition(res$iupac, comp)) {
     # No usable database core (no records, or unusual ones): biosynthesis.
     if (is.null(bio)) return(fail)
     source <- "biosynthesis"

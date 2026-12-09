@@ -423,3 +423,72 @@ test_that("H5N4 evidence annotation is the biantennary A2G2", {
   expect_equal(r$iupac_condensed[1],
                "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
 })
+
+test_that("core fucose and bisect motifs ignore the reducing-end anomer", {
+  core <- "GlcNAc(b1-2)Man(a1-3)[GlcNAc(b1-4)][GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)[Fuc(a1-6)]GlcNAc"
+  ends <- c("(b1-", "(a1-", "(?1-", "(??-", "-ol(?1-")
+  g <- glyparse::parse_iupac_condensed(paste0(core, ends))
+  mot <- .as_motif_structures(.DEFAULT_MOTIFS[c("core_fucose", "bisecting_glcnac")])
+  expect_true(all(as.matrix(glymotif::have_motifs(g, mot))))
+  # Still specific: no core fucose, no bisect
+  plain <- glyparse::parse_iupac_condensed(
+    "GlcNAc(b1-2)Man(a1-3)[GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(?1-")
+  expect_false(any(as.matrix(glymotif::have_motifs(plain, mot))))
+})
+
+test_that("records with a residue on a sialic acid are left out of the evidence", {
+  bad <- "Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-?)Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  ok  <- "Neu5Ac(a2-8)Neu5Ac(a2-6)Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  expect_true(.has_residue_on_sialic(.tree_info(.parse_graph(bad))))
+  expect_false(.has_residue_on_sialic(.tree_info(.parse_graph(ok))))   # polysialic acid
+  expect_length(.stripped_forms(.parse_graph(bad), 64L), 0L)
+  expect_length(.stripped_forms(.parse_graph(ok), 64L), 1L)
+})
+
+test_that("a skeleton missing hexoses gives way to biosynthesis", {
+  a2g2 <- "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  res <- evidence_annotation(a2g2, 1, parse_composition("H7N6"))
+  expect_equal(res$source, "biosynthesis")
+  expect_false(grepl("{Hex(", res$iupac, fixed = TRUE))
+  # The skeleton explains every hexose: the database is used
+  expect_equal(evidence_annotation(a2g2, 1, parse_composition("H5N4"))$source, "database")
+})
+
+test_that("H7N6E4F1 with core fucose is fully placed", {
+  skip_on_cran()
+  r <- composition_to_iupac("H7N6E4F1", core_fucose = TRUE)$iupac_condensed[1]
+  expect_false(grepl("{", r, fixed = TRUE))
+  expect_equal(lengths(regmatches(r, gregexpr("Neu5Ac(a2-6)", r, fixed = TRUE))), 4L)
+  expect_true(grepl("[Fuc(a1-6)]GlcNAc(", r, fixed = TRUE))
+})
+
+test_that(".merge_linkages keeps what two linkages share", {
+  expect_equal(.merge_linkages("a1-3", "a1-6"), "a1-3/6")
+  expect_equal(.merge_linkages("b1-4", "b1-6"), "b1-4/6")
+  expect_equal(.merge_linkages("b1-4", "a1-4"), "?1-4")
+  expect_equal(.merge_linkages("a1-3/6", "a1-2"), "a1-2/3/6")
+})
+
+test_that("a contradicted consensus linkage is weakened, a rare one is not", {
+  a3 <- "GlcNAc(b1-2)Man(a1-3)Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  a6 <- "GlcNAc(b1-2)Man(a1-6)Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  core_of <- function(p) .graph_iupac(p$core)
+  expect_equal(core_of(.consensus_parts(c(a3, a6), c(0.85, 0.15), 0.8)),
+               "GlcNAc(b1-2)Man(a1-3/6)Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-")
+  expect_equal(core_of(.consensus_parts(c(a3, a6), c(0.97, 0.03), 0.8)), a3)
+})
+
+test_that("branches on the wrong arm are flagged as unusual", {
+  ok  <- "GlcNAc(b1-2)[GlcNAc(b1-4)]Man(a1-3)[GlcNAc(b1-2)[GlcNAc(b1-6)]Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  bad <- "GlcNAc(b1-2)[GlcNAc(b1-6)]Man(a1-3)[GlcNAc(b1-2)[GlcNAc(b1-4)]Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  expect_false(.unusual_branching(.tree_info(.parse_graph(ok))))
+  expect_true(.unusual_branching(.tree_info(.parse_graph(bad))))
+})
+
+test_that("biosynthesis isn't used when a spare HexNAc could be a GalNAc", {
+  a2g2 <- "Gal(b1-4)GlcNAc(b1-2)Man(a1-3)[Gal(b1-4)GlcNAc(b1-2)Man(a1-6)]Man(b1-4)GlcNAc(b1-4)GlcNAc(b1-"
+  # H7N7: one HexNAc more than the Gal residues need
+  expect_equal(evidence_annotation(a2g2, 1, parse_composition("H7N7"))$source, "database")
+  expect_equal(evidence_annotation(a2g2, 1, parse_composition("H7N7"), lacdinac = FALSE)$source,
+               "biosynthesis")
+})

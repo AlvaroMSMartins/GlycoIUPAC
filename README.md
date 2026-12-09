@@ -16,6 +16,13 @@ Visualizing candidate cartoons via glydraw.
   
 Since GlycoIUPAC is currently hosted in a private repository, ensure your GitHub Personal Access Token is configured locally before installing.
 
+```r
+install.packages("pak")
+pak::pak("AlvaroMSMartins/GlycoIUPAC")
+```
+
+GlycoIUPAC is pure R, and its compiled dependencies (glyrepr, glyparse, glymotif, igraph) install as binaries from CRAN, so Rtools is not needed. glydb is installed from GitHub (glycoverse/glydb) automatically.
+
 # Main Functions
 
 composition_to_iupac() - Primary function to parse composition, filter database, and score candidates.
