@@ -14,14 +14,13 @@ Visualizing candidate cartoons via glydraw.
 
 📦 Installation
   
-Since GlycoIUPAC is currently hosted in a private repository, ensure your GitHub Personal Access Token is configured locally before installing.
-
 ```r
 install.packages("pak")
-pak::pak("AlvaroMSMartins/GlycoIUPAC")
+options(repos = c(glycoverse = "https://glycoverse.r-universe.dev", getOption("repos")))
+pak::pkg_install("AlvaroMSMartins/GlycoIUPAC")
 ```
 
-GlycoIUPAC is pure R, and its compiled dependencies (glyrepr, glyparse, glymotif, igraph) install as binaries from CRAN, so Rtools is not needed. glydb is installed from GitHub (glycoverse/glydb) automatically.
+The `options()` line lets pak find glydb, which is not on CRAN, on the glycoverse r-universe. GlycoIUPAC is pure R and every dependency installs as a ready-made binary, so Rtools is not needed.
 
 # Main Functions
 

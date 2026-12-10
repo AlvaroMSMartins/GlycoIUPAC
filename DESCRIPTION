@@ -7,6 +7,7 @@ Description: Converts glycan composition strings into candidate IUPAC condensed
     structures by matching database records and scoring MS2 motif rules.
 License: GPL (>= 3)
 Encoding: UTF-8
+NeedsCompilation: no
 Roxygen: list(markdown = TRUE)
 Imports:
     igraph,
@@ -15,8 +16,6 @@ Imports:
     glyparse,
     glyrepr,
     glydraw
-Remotes:
-    glycoverse/glydb
 Additional_repositories: https://glycoverse.r-universe.dev
 URL: https://github.com/AlvaroMSMartins/GlycoIUPAC
 BugReports: https://github.com/AlvaroMSMartins/GlycoIUPAC/issues
