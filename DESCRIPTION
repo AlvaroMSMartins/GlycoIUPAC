@@ -1,11 +1,17 @@
 Package: GlycoIUPAC
-Title: Convert Glycan Composition to IUPAC Condensed Format through glycosmos database search
+Title: Annotate Glycan Compositions with IUPAC-Condensed Structures
 Version: 0.0.0.9000
 Authors@R: 
     person("Álvaro", "Martins", , "alvaromsmartins@gmail.com", role = c("aut", "cre"))
-Description: Converts glycan composition strings into candidate IUPAC condensed 
-    structures by matching database records and scoring MS2 motif rules.
-License: GPL (>= 3)
+Description: Turns glycan compositions (e.g. "H5N4S2F1") into IUPAC-condensed
+    structures. Candidate structures are taken from the 'glydb' database of
+    GlyTouCan structures, filtered by glycan class, species and structural
+    evidence such as MS2 motifs, and ranked by database support. For
+    N-glycans, an evidence-limited annotation places each residue only where
+    the evidence or the database consensus determines it and leaves the rest
+    as floating parts, falling back to N-glycan biosynthesis rules when no
+    record matches.
+License: MIT + file LICENSE
 Encoding: UTF-8
 NeedsCompilation: no
 Roxygen: list(markdown = TRUE)

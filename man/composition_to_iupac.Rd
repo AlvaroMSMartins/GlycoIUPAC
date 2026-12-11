@@ -91,7 +91,7 @@ records follow from row 2 (up to \code{max_candidates} of them). \code{"database
 returns the database records only.}
 }
 \value{
-A dataframe containing ranked glycan candidates from glycosmos database, IUPAC strings, and motif scores.
+A dataframe containing ranked glycan candidates from the glydb database (GlyTouCan structures), IUPAC strings, and motif scores.
 With \code{resolution = "evidence"}, row 1 has \code{structural_isomer = "evidence_annotation"} and \code{db_match_status} \code{"database_consensus"} or
 \code{"biosynthesis_only"}.
 With \code{rank_by = "topology"} it also has \code{topology_rank},
@@ -107,7 +107,7 @@ and rank potential structural candidates based on matching motifs.
 }
 \examples{
 \dontrun{
-res <- composition_to_iupac("H5HN4S2F1")
+res <- composition_to_iupac("H5N4S2F1")
 head(res)
 }
 }

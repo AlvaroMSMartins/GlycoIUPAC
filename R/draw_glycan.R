@@ -5,7 +5,8 @@
 #' @param candidate_table A dataframe output from composition_to_iupac.
 #' @param candidate_rank Integer. Which candidate to draw. Defaults to 1L.
 #' @param linkage Logical. Show or hide linkages. Defaults to FALSE.
-#' @param orientation Character. "H" for horizontal, "V" for vertical. Defaults to "H".
+#' @param orientation Direction the structure is drawn in: `"left"` (default),
+#'   `"right"`, `"up"` or `"down"`.
 #'
 #' @return A plot of the glycan.
 #' @export

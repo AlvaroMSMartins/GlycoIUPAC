@@ -18,7 +18,8 @@ draw_glycan_candidate(
 
 \item{linkage}{Logical. Show or hide linkages. Defaults to FALSE.}
 
-\item{orientation}{Character. "H" for horizontal, "V" for vertical. Defaults to "H".}
+\item{orientation}{Direction the structure is drawn in: \code{"left"} (default),
+\code{"right"}, \code{"up"} or \code{"down"}.}
 }
 \value{
 A plot of the glycan.

@@ -52,7 +52,7 @@
 #'   records follow from row 2 (up to `max_candidates` of them). `"database"`
 #'   returns the database records only.
 #'
-#' @return A dataframe containing ranked glycan candidates from glycosmos database, IUPAC strings, and motif scores.
+#' @return A dataframe containing ranked glycan candidates from the glydb database (GlyTouCan structures), IUPAC strings, and motif scores.
 #'   With `resolution = "evidence"`, row 1 has `structural_isomer =
 #'   "evidence_annotation"` and `db_match_status` `"database_consensus"` or
 #'   `"biosynthesis_only"`.
@@ -66,7 +66,7 @@
 #' @export
 #' @examples
 #' \dontrun{
-#' res <- composition_to_iupac("H5HN4S2F1")
+#' res <- composition_to_iupac("H5N4S2F1")
 #' head(res)
 #' }
 

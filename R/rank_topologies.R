@@ -167,10 +167,10 @@
 # subtree, rooted at the reducing end, shared with tree B. Residues must have
 # the same monosaccharide and compatible linkages; identical linkages win ties
 # (so the a1-3 and a1-6 arms are not swapped).
-#' @noRd
 #' With `ignore_links`, residues are matched on monosaccharide alone (compatible
 #' linkages still win ties); with `with_map`, returns the matched B node for
 #' each A node (a vector named by the A node) instead of the A nodes.
+#' @noRd
 .common_subtree <- function(A, B, allowed = rep(TRUE, length(A$mono)),
                             ignore_links = FALSE, with_map = FALSE) {
   memo <- new.env(parent = emptyenv())
@@ -254,7 +254,6 @@
 #' Consensus of several defined structures (best first): the part they all
 #' share (`core`, a graph) and the remaining residues of the first structure
 #' as detached pieces (`frags`, a list of graphs). NULL if it can't be built.
-#' @noRd
 #'
 #' With `weights`, a residue of the first structure is shared when structures
 #' holding at least `min_support` of the total weight carry it (support only
