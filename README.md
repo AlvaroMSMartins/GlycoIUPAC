@@ -12,15 +12,27 @@ consensus determines it, and leaves the rest as floating `{...}` parts.
 
 ## Installation
 
-```r
-install.packages("pak")
-options(repos = c(glycoverse = "https://glycoverse.r-universe.dev", getOption("repos")))
-pak::pkg_install("AlvaroMSMartins/GlycoIUPAC")
-```
+GlycoIUPAC is pure R, so it installs without Rtools. Install it in two steps:
 
-The `options()` line lets pak find glydb, which is not on CRAN, on the
-glycoverse r-universe. GlycoIUPAC is pure R and every dependency installs as a
-ready-made binary, so Rtools is not needed.
+1. Install the dependencies. glydb is not on CRAN, so it comes from the
+   glycoverse r-universe; the others come from CRAN.
+
+   ```r
+   install.packages(c("glydb", "glymotif", "glyparse", "glyrepr", "glydraw", "igraph"),
+                    repos = c("https://glycoverse.r-universe.dev", "https://cloud.r-project.org"))
+   ```
+
+2. Install GlycoIUPAC from GitHub:
+
+   ```r
+   install.packages("https://github.com/AlvaroMSMartins/GlycoIUPAC/archive/refs/heads/master.tar.gz",
+                    repos = NULL, type = "source")
+   ```
+
+Step 2 does not install dependencies, so run step 1 first. On Windows without
+Rtools, avoid `pak::pkg_install("AlvaroMSMartins/GlycoIUPAC")`: pak treats
+every GitHub package as needing compilation and stops when no build tools are
+found.
 
 ## Quick start
 
