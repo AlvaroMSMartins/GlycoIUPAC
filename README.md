@@ -12,27 +12,23 @@ consensus determines it, and leaves the rest as floating `{...}` parts.
 
 ## Installation
 
-GlycoIUPAC is pure R, so it installs without Rtools. Install it in two steps:
+Install GlycoIUPAC from [r-universe](https://alvaromsmartins.r-universe.dev),
+which provides ready-made binaries for Windows, macOS and Linux, so Rtools is
+not needed:
 
-1. Install the dependencies. glydb is not on CRAN, so it comes from the
-   glycoverse r-universe; the others come from CRAN.
+```r
+install.packages("GlycoIUPAC", repos = c("https://alvaromsmartins.r-universe.dev",
+                                         "https://glycoverse.r-universe.dev",
+                                         "https://cloud.r-project.org"))
+```
 
-   ```r
-   install.packages(c("glydb", "glymotif", "glyparse", "glyrepr", "glydraw", "igraph"),
-                    repos = c("https://glycoverse.r-universe.dev", "https://cloud.r-project.org"))
-   ```
+The glycoverse repository provides the glydb dependency, which is not on CRAN;
+the other dependencies come from CRAN.
 
-2. Install GlycoIUPAC from GitHub:
-
-   ```r
-   install.packages("https://github.com/AlvaroMSMartins/GlycoIUPAC/archive/refs/heads/master.tar.gz",
-                    repos = NULL, type = "source")
-   ```
-
-Step 2 does not install dependencies, so run step 1 first. On Windows without
-Rtools, avoid `pak::pkg_install("AlvaroMSMartins/GlycoIUPAC")`: pak treats
-every GitHub package as needing compilation and stops when no build tools are
-found.
+r-universe rebuilds the package after every push to this repository, usually
+within an hour. To get the latest GitHub version straight away, use
+`pak::pkg_install("AlvaroMSMartins/GlycoIUPAC")` instead; on Windows this needs
+Rtools.
 
 ## Quick start
 
